@@ -201,6 +201,7 @@ export function calculateProfitMargin(
 export function buildSearchIndex(product: WholesaleProduct): string {
   const parts = [
     product.sku,
+    product.barcode || '',
     product.nameAr,
     product.nameEn,
     product.subCategory || '',
@@ -287,20 +288,46 @@ export function formatTime12h(hhmm: string): { ar: string; en: string } {
 }
 
 /**
- * Evaluates live order cutoff status and calculates the target morning delivery batch date.
+ * Evaluates live order cutoff status in Saudi Arabia time (Asia/Riyadh, UTC+3)
+ * and calculates the target morning delivery batch date.
  */
 export function evaluateCutoffStatus(config: StoreConfig, now: Date = new Date()): CutoffStatus {
   const [cutH, cutM] = (config.cutoffTime || '22:00').split(':').map((n) => parseInt(n, 10) || 0);
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const [delH, delM] = (config.deliveryTime || '07:00').split(':').map((n) => parseInt(n, 10) || 0);
+
+  // Extract Riyadh (UTC+3) date/time parts reliably regardless of server/browser timezone
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Riyadh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now);
+
+  const getPart = (type: string) => parseInt(parts.find((p) => p.type === type)?.value || '0', 10);
+  const ksaYear = getPart('year');
+  const ksaMonth = getPart('month');
+  const ksaDay = getPart('day');
+  const ksaHour = getPart('hour') % 24;
+  const ksaMinute = getPart('minute');
+
+  const nowMinutes = ksaHour * 60 + ksaMinute;
   const cutoffMinutes = cutH * 60 + cutM;
+  const deliveryMinutes = delH * 60 + delM;
   const isBeforeCutoff = nowMinutes < cutoffMinutes;
 
-  const targetDate = new Date(now);
-  // If before tonight's cutoff -> delivered tomorrow morning; if past cutoff -> day after tomorrow morning
-  targetDate.setDate(targetDate.getDate() + (isBeforeCutoff ? 1 : 2));
-  const yyyy = targetDate.getFullYear();
-  const mm = String(targetDate.getMonth() + 1).padStart(2, '0');
-  const dd = String(targetDate.getDate()).padStart(2, '0');
+  // If cutoff is before morning delivery on the same calendar day (e.g., 01:00 cutoff for 07:00 run),
+  // orders before cutoff deliver today (+0), orders after cutoff deliver tomorrow (+1).
+  // Otherwise (standard evening cutoff like 22:00 for 07:00 run), before cutoff -> tomorrow (+1), after -> day after (+2).
+  const isSameDayCutoff = cutoffMinutes < deliveryMinutes;
+  const daysToAdd = isSameDayCutoff ? (isBeforeCutoff ? 0 : 1) : isBeforeCutoff ? 1 : 2;
+
+  const targetUtc = new Date(Date.UTC(ksaYear, ksaMonth - 1, ksaDay + daysToAdd));
+  const yyyy = targetUtc.getUTCFullYear();
+  const mm = String(targetUtc.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(targetUtc.getUTCDate()).padStart(2, '0');
 
   const minutesUntilCutoff = isBeforeCutoff
     ? cutoffMinutes - nowMinutes
@@ -869,8 +896,11 @@ export function exportMorningBatchCsv(items: MorningBatchItem[], batchLabel: str
   ];
 
   const escape = (val: unknown) => {
-    const s = String(val ?? '');
-    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    let s = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
+    if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
       return `"${s.replace(/"/g, '""')}"`;
     }
     return s;
@@ -917,8 +947,11 @@ export function exportTawridaCatalogCsv(products: WholesaleProduct[]): string {
   ];
 
   const escape = (val: unknown) => {
-    const s = String(val ?? '');
-    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    let s = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
+    if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
       return `"${s.replace(/"/g, '""')}"`;
     }
     return s;
@@ -960,6 +993,7 @@ export function buildTawridaWhatsAppMessage(
     monthly_tab: { ar: 'آجل شهري (حساب معتمد)', en: 'Approved Monthly Tab' },
   };
 
+  const hasVat = order.vatAmount > 0;
   const lines = order.items
     .map(
       (item) =>
@@ -970,14 +1004,16 @@ export function buildTawridaWhatsAppMessage(
     .join('\n');
 
   if (lang === 'en') {
+    const vatSuffix = hasVat ? ' (incl. VAT)' : '';
     return `Hello *${config.storeNameEn}*,\nNew wholesale order confirmation:\n\nOrder #: *${order.orderNumber}*\nRestaurant: ${order.restaurantName}\nPhone: ${order.contactPhone}\nAddress: ${order.deliveryAddress}${
       order.gpsUrl ? `\nLocation: ${order.gpsUrl}` : ''
-    }${order.deliveryNote ? `\nNote: ${order.deliveryNote}` : ''}\n\nItems:\n${lines}\n\nTotal: *${order.grandTotal.toFixed(2)} SAR* (incl. VAT)\nPayment: ${paymentLabels[order.paymentMethod].en}\nDelivery Run: ${order.cutoffBatchDate} at ${config.deliveryTime}\n\nInvoice Link:\n${invoiceUrl}`;
+    }${order.deliveryNote ? `\nNote: ${order.deliveryNote}` : ''}\n\nItems:\n${lines}\n\nTotal: *${order.grandTotal.toFixed(2)} SAR*${vatSuffix}\nPayment: ${paymentLabels[order.paymentMethod].en}\nDelivery Run: ${order.cutoffBatchDate} at ${config.deliveryTime}\n\nInvoice Link:\n${invoiceUrl}`;
   }
 
+  const vatSuffixAr = hasVat ? ' (شامل الضريبة)' : '';
   return `السلام عليكم فريق *${config.storeNameAr}*،\nتأكيد طلب توريد جملة جديد:\n\nرقم الطلب: *#${order.orderNumber}*\nالمطعم: ${order.restaurantName}\nالجوال: ${order.contactPhone}\nالعنوان: ${order.deliveryAddress}${
     order.gpsUrl ? `\nالموقع (GPS): ${order.gpsUrl}` : ''
-  }${order.deliveryNote ? `\nملاحظة التوصيل: ${order.deliveryNote}` : ''}\n\nالأصناف المطلوبة:\n${lines}\n\nالإجمالي: *${order.grandTotal.toFixed(2)} ر.س* (شامل الضريبة)\nطريقة الدفع: ${paymentLabels[order.paymentMethod].ar}\nدفعة التوصيل الصباحي: ${order.cutoffBatchDate} الساعة ${formatTime12h(config.deliveryTime).ar}\n\nرابط الفاتورة:\n${invoiceUrl}`;
+  }${order.deliveryNote ? `\nملاحظة التوصيل: ${order.deliveryNote}` : ''}\n\nالأصناف المطلوبة:\n${lines}\n\nالإجمالي: *${order.grandTotal.toFixed(2)} ر.س*${vatSuffixAr}\nطريقة الدفع: ${paymentLabels[order.paymentMethod].ar}\nدفعة التوصيل الصباحي: ${order.cutoffBatchDate} الساعة ${formatTime12h(config.deliveryTime).ar}\n\nرابط الفاتورة:\n${invoiceUrl}`;
 }
 
 export function createWhatsAppConfirmUrl(whatsappNumber: string, message: string): string {

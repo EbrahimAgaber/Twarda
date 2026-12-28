@@ -19,13 +19,20 @@ const ProductImage: React.FC<{ src: string; alt: string; outOfStock: boolean }> 
   ({ src, alt, outOfStock }) => (
     <div className="relative aspect-[4/3] w-full bg-slate-100 overflow-hidden rounded-t-xl">
       <img
-        src={src}
+        src={src || '/images/catalog/takeaway-packaging.jpg'}
         alt={alt}
         loading="lazy"
         decoding="async"
         fetchPriority="low"
         width={400}
         height={300}
+        onError={(e) => {
+          const img = e.currentTarget;
+          if (!img.dataset.fallbackApplied) {
+            img.dataset.fallbackApplied = '1';
+            img.src = '/images/catalog/takeaway-packaging.jpg';
+          }
+        }}
         className={`w-full h-full object-cover ${outOfStock ? 'grayscale opacity-60' : ''}`}
       />
     </div>
@@ -158,7 +165,7 @@ export const WholesaleProductCard: React.FC<WholesaleProductCardProps> = React.m
               </span>
               {hasSale && (
                 <span className="text-xs text-slate-400 line-through tabular-nums">
-                  {product.price.toFixed(0)}
+                  {Number.isInteger(product.price) ? product.price : product.price.toFixed(2)}
                 </span>
               )}
             </div>
@@ -178,22 +185,36 @@ export const WholesaleProductCard: React.FC<WholesaleProductCardProps> = React.m
               <button
                 type="button"
                 onClick={handleDecrement}
-                className="w-10 h-9 rounded-lg bg-white hover:bg-slate-100 text-[#0F2942] flex items-center justify-center border border-slate-200 cursor-pointer"
+                className="w-10 h-9 rounded-lg bg-white hover:bg-slate-100 text-[#0F2942] flex items-center justify-center border border-slate-200 cursor-pointer shrink-0"
                 aria-label={lang === 'ar' ? 'إنقاص الكمية' : 'Decrease quantity'}
               >
                 <Minus className="w-4 h-4" />
               </button>
-              <div className="text-center leading-tight">
-                <span className="block text-sm font-extrabold text-[#0F2942] tabular-nums">
-                  {qtyInCart}
-                </span>
+              <div className="text-center leading-tight flex-1 min-w-0">
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={product.stockQuantity}
+                  value={qtyInCart}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    if (!Number.isFinite(parsed) || parsed <= 0) {
+                      onChangeQty(product.id, 0);
+                    } else {
+                      onChangeQty(product.id, Math.min(product.stockQuantity, parsed));
+                    }
+                  }}
+                  aria-label={lang === 'ar' ? 'الكمية' : 'Quantity'}
+                  className="w-14 mx-auto block text-center text-sm font-extrabold text-[#0F2942] tabular-nums bg-transparent focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#059669] rounded"
+                />
                 <span className="block text-[10px] font-semibold text-slate-500">{unitLabel}</span>
               </div>
               <button
                 type="button"
                 onClick={handleIncrement}
                 disabled={qtyInCart >= product.stockQuantity}
-                className="w-10 h-9 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer"
+                className="w-10 h-9 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer shrink-0"
                 aria-label={lang === 'ar' ? 'زيادة الكمية' : 'Increase quantity'}
               >
                 <Plus className="w-4 h-4" />

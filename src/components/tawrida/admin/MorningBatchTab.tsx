@@ -67,9 +67,10 @@ export const MorningBatchTab: React.FC<MorningBatchTabProps> = ({ orders, config
     return orders.filter(
       (o) =>
         statusSet.has(o.status) &&
-        (batchDate === 'all' || o.cutoffBatchDate === batchDate)
+        (batchDate === 'all' || o.cutoffBatchDate === batchDate) &&
+        (categoryFilter === 'all' || o.items.some((it) => it.category === categoryFilter))
     ).length;
-  }, [orders, batchDate, includeOutForDelivery]);
+  }, [orders, batchDate, categoryFilter, includeOutForDelivery]);
 
   const handleExportCsv = () => {
     const label = batchDate === 'all' ? 'active-morning-run' : batchDate;

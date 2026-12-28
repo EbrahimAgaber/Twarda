@@ -314,12 +314,26 @@ export const OrderAdjustModal: React.FC<OrderAdjustModalProps> = ({
                   {formatSAR(preview.updatedOrder.subtotal, lang)}
                 </span>
               </div>
-              <div className="flex justify-between text-slate-600">
-                <span>{lang === 'ar' ? 'ضريبة القيمة المضافة (15%)' : 'Recalculated VAT (15%)'}</span>
-                <span className="font-bold">
-                  {formatSAR(preview.updatedOrder.vatAmount, lang)}
-                </span>
-              </div>
+              {preview.updatedOrder.deliveryFee > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span>{lang === 'ar' ? 'رسوم التوصيل' : 'Delivery Fee'}</span>
+                  <span className="font-bold">
+                    {formatSAR(preview.updatedOrder.deliveryFee, lang)}
+                  </span>
+                </div>
+              )}
+              {preview.updatedOrder.vatAmount > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span>
+                    {lang === 'ar'
+                      ? `ضريبة القيمة المضافة (${Math.round((config.vatRate || 0.15) * 100)}%)`
+                      : `Recalculated VAT (${Math.round((config.vatRate || 0.15) * 100)}%)`}
+                  </span>
+                  <span className="font-bold">
+                    {formatSAR(preview.updatedOrder.vatAmount, lang)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between pt-2 border-t border-slate-300/70 text-sm font-extrabold text-[#0F2942]">
                 <span>{lang === 'ar' ? 'الإجمالي الجديد للفاتورة' : 'New Invoice Total'}</span>
                 <div className="flex items-center gap-2">

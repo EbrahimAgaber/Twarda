@@ -114,12 +114,18 @@ export async function uploadImageToServer(
 
   if (typeof fetch === 'function') {
     try {
+      const { getAdminSessionToken } = await import('../services/tawridaApi');
+      const token = getAdminSessionToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      };
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
       const response = await fetch('/api/upload/image', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
+        headers,
         body: JSON.stringify({
           image: compressedDataUrl,
           prefix,

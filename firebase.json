@@ -1,5 +1,6 @@
 {
   "firestore": {
+    "database": "ai-studio-remixquickcommer-504c2cf7-d586-4ec0-b938-2858ec0c9448",
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },

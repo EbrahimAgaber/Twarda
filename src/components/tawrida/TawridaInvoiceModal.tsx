@@ -3,7 +3,6 @@ import QRCode from 'qrcode';
 import { Printer, X, FileText, Receipt } from 'lucide-react';
 import type { B2BOrder, Lang, StoreConfig } from '../../types/tawrida';
 import {
-  calculateVatBreakdown,
   generateNonRegisteredOrderQRPayload,
   generateZatcaTLVBase64,
 } from '../../utils/zatca';
@@ -29,26 +28,24 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
     if (!order) return;
     let active = true;
 
-    const isVatPhase1 = config.zatcaComplianceType === 'phase_1' && Boolean(config.vatNumber?.trim());
-    const vatCalc = calculateVatBreakdown(
-      order.subtotal + order.deliveryFee,
-      config.pricesIncludeVat,
-      config.vatRate,
-      isVatPhase1 ? 'phase_1' : 'non_registered'
-    );
+    const savedVatAmount = Math.max(0, Number(order.vatAmount) || 0);
+    const savedGrandTotal = Math.max(0, Number(order.grandTotal) || 0);
+    const isVatPhase1 =
+      (savedVatAmount > 0 || config.zatcaComplianceType === 'phase_1') &&
+      Boolean(config.vatNumber?.trim());
 
     const payload = isVatPhase1
       ? generateZatcaTLVBase64({
           sellerName: config.storeNameAr || 'توريدة',
           vatNumber: config.vatNumber.trim(),
           timestamp: order.createdAt || new Date().toISOString(),
-          invoiceTotal: vatCalc.totalWithVat.toFixed(2),
-          vatTotal: vatCalc.vatAmount.toFixed(2),
+          invoiceTotal: savedGrandTotal.toFixed(2),
+          vatTotal: savedVatAmount.toFixed(2),
         })
       : generateNonRegisteredOrderQRPayload({
           storeName: config.storeNameAr || 'توريدة',
           orderId: order.orderNumber,
-          grandTotal: order.grandTotal,
+          grandTotal: savedGrandTotal,
           currency: 'SAR',
           trackingUrl: `${window.location.origin}/?invoice=${encodeURIComponent(order.orderNumber)}`,
         });
@@ -72,13 +69,15 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
 
   if (!order) return null;
 
-  const isVatPhase1 = config.zatcaComplianceType === 'phase_1' && Boolean(config.vatNumber?.trim());
-  const vatCalc = calculateVatBreakdown(
-    order.subtotal + order.deliveryFee,
-    config.pricesIncludeVat,
-    config.vatRate,
-    isVatPhase1 ? 'phase_1' : 'non_registered'
-  );
+  const savedSubtotal = Math.max(0, Number(order.subtotal) || 0);
+  const savedDeliveryFee = Math.max(0, Number(order.deliveryFee) || 0);
+  const savedVatAmount = Math.max(0, Number(order.vatAmount) || 0);
+  const savedGrandTotal = Math.max(0, Number(order.grandTotal) || 0);
+  const netBeforeVat = Math.max(0, Math.round((savedGrandTotal - savedVatAmount) * 100) / 100);
+  const isVatPhase1 =
+    (savedVatAmount > 0 || config.zatcaComplianceType === 'phase_1') &&
+    Boolean(config.vatNumber?.trim());
+  const vatPct = Math.round((config.vatRate || 0.15) * 100);
 
   const paymentLabels: Record<B2BOrder['paymentMethod'], { ar: string; en: string }> = {
     cod: { ar: 'دفع عند الاستلام', en: 'Cash on Delivery' },
@@ -93,12 +92,12 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+      className="tawrida-print-shell fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:bg-white print:p-0 print:block print:overflow-visible"
       onClick={onClose}
       data-testid="invoice-modal"
     >
       <div
-        className="bg-slate-100 rounded-2xl w-full max-w-3xl max-h-[95vh] flex flex-col overflow-hidden shadow-2xl border border-slate-300"
+        className="tawrida-print-shell bg-slate-100 rounded-2xl w-full max-w-3xl max-h-[95vh] flex flex-col overflow-hidden shadow-2xl border border-slate-300 print:max-w-none print:max-h-none print:overflow-visible print:bg-white print:border-0 print:shadow-none print:rounded-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Toolbar (Non-Printable) */}
@@ -268,24 +267,34 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
             >
               <div className="flex-1 space-y-1 text-right">
                 <div className="flex justify-between">
-                  <span>المجموع قبل الضريبة (Net):</span>
-                  <span className="font-bold tabular-nums">{vatCalc.netAmount.toFixed(2)} ر.س</span>
+                  <span>{lang === 'ar' ? 'مجموع الأصناف (Subtotal):' : 'Items Subtotal:'}</span>
+                  <span className="font-bold tabular-nums">{savedSubtotal.toFixed(2)} ر.س</span>
                 </div>
-                {order.deliveryFee > 0 && (
+                {savedDeliveryFee > 0 && (
                   <div className="flex justify-between">
-                    <span>رسوم التوصيل الصباحي:</span>
-                    <span className="tabular-nums">{order.deliveryFee.toFixed(2)} ر.س</span>
+                    <span>{lang === 'ar' ? 'رسوم التوصيل الصباحي:' : 'Morning Delivery Fee:'}</span>
+                    <span className="tabular-nums">{savedDeliveryFee.toFixed(2)} ر.س</span>
                   </div>
                 )}
-                {isVatPhase1 && (
-                  <div className="flex justify-between">
-                    <span>ضريبة القيمة المضافة (15% VAT):</span>
-                    <span className="font-bold tabular-nums">{vatCalc.vatAmount.toFixed(2)} ر.س</span>
-                  </div>
+                {savedVatAmount > 0 && (
+                  <>
+                    <div className="flex justify-between text-black/80">
+                      <span>{lang === 'ar' ? 'الصافي قبل الضريبة (Net):' : 'Net (excl. VAT):'}</span>
+                      <span className="tabular-nums">{netBeforeVat.toFixed(2)} ر.س</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>
+                        {lang === 'ar'
+                          ? `ضريبة القيمة المضافة (${vatPct}% VAT):`
+                          : `VAT (${vatPct}%):`}
+                      </span>
+                      <span className="font-bold tabular-nums">{savedVatAmount.toFixed(2)} ر.س</span>
+                    </div>
+                  </>
                 )}
                 <div className="flex justify-between text-base font-extrabold pt-1.5 border-t border-black">
-                  <span>الإجمالي المستحق (Total):</span>
-                  <span className="tabular-nums">{vatCalc.totalWithVat.toFixed(2)} ر.س</span>
+                  <span>{lang === 'ar' ? 'الإجمالي المستحق (Total):' : 'Grand Total:'}</span>
+                  <span className="tabular-nums">{savedGrandTotal.toFixed(2)} ر.س</span>
                 </div>
               </div>
 

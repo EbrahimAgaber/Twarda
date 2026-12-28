@@ -24,16 +24,22 @@ import {
   sanitizeBulkTiers,
   slugifyCategoryId,
 } from '../utils/tawridaLogic';
+import {
+  bulkSaveProductsToCloud,
+  deleteProductFromCloud,
+  getAdminFirestore,
+  loadDatabaseFromFirestore,
+  saveAdminCredentialToCloud,
+  saveConfigToCloud,
+  saveCreditAccountToCloud,
+  saveOrderToCloud,
+  saveProductToCloud,
+  type ClaimedAdminCredential,
+} from './firestorePersistence';
 
 const OWNER_ADMIN_EMAIL = 'gaberibra48@gmail.com';
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'tawrida-db.json');
-
-interface ClaimedAdminCredential {
-  salt: string;
-  hash: string;
-  claimedAt: string;
-}
 
 interface TawridaDatabase {
   version: string;
@@ -48,7 +54,47 @@ interface TawridaDatabase {
 const SESSION_SIGNING_SECRET =
   process.env.TAWRIDA_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
+function getEnvAdminPasscode(): string {
+  return (process.env.TAWRIDA_ADMIN_PASSCODE || process.env.ADMIN_PASSCODE || '').trim();
+}
+
+// Lightweight per-IP sliding-window rate limiter for auth & public lookup endpoints
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function getClientIp(req: IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const first = Array.isArray(fwd) ? fwd[0] : fwd;
+  if (first) return first.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function checkRateLimit(key: string, maxHits: number, windowMs: number): boolean {
+  const now = Date.now();
+  const entry = rateLimitBuckets.get(key);
+  if (!entry || now > entry.resetAt) {
+    rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    if (rateLimitBuckets.size > 5000) {
+      for (const [k, v] of rateLimitBuckets.entries()) {
+        if (now > v.resetAt) rateLimitBuckets.delete(k);
+      }
+    }
+    return true;
+  }
+  if (entry.count >= maxHits) return false;
+  entry.count += 1;
+  return true;
+}
+
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
 let memoryDb: TawridaDatabase | null = null;
+let cloudHydratePromise: Promise<void> | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
 
 function createInitialDb(): TawridaDatabase {
@@ -60,6 +106,37 @@ function createInitialDb(): TawridaDatabase {
     creditAccounts: [],
     updatedAt: new Date().toISOString(),
   };
+}
+
+async function ensureDbLoaded(): Promise<TawridaDatabase> {
+  if (memoryDb) return memoryDb;
+  if (getAdminFirestore()) {
+    if (!cloudHydratePromise) {
+      cloudHydratePromise = loadDatabaseFromFirestore()
+        .then((loaded) => {
+          if (loaded) {
+            memoryDb = {
+              version: '2.0.0',
+              config: loaded.config,
+              products: loaded.products,
+              orders: loaded.orders,
+              creditAccounts: loaded.creditAccounts,
+              adminCredential: loaded.adminCredential,
+              updatedAt: new Date().toISOString(),
+            };
+          } else {
+            memoryDb = createInitialDb();
+          }
+        })
+        .catch((err) => {
+          console.error('Cloud hydrate error:', err);
+          memoryDb = createInitialDb();
+        });
+    }
+    await cloudHydratePromise;
+    return memoryDb || createInitialDb();
+  }
+  return readDb();
 }
 
 function readDb(): TawridaDatabase {
@@ -99,6 +176,8 @@ function readDb(): TawridaDatabase {
 async function persistDb(db: TawridaDatabase): Promise<void> {
   memoryDb = db;
   db.updatedAt = new Date().toISOString();
+  // On Cloud Run with Firestore active, skip writing ephemeral local JSON disk files.
+  if (getAdminFirestore()) return;
   writeQueue = writeQueue.then(async () => {
     try {
       if (!fs.existsSync(DATA_DIR)) {
@@ -173,7 +252,7 @@ function issueAdminBearerToken(subject: string): string {
   return `${payload}.${sig}`;
 }
 
-function verifyAdminBearerToken(req: IncomingMessage): boolean {
+export function verifyAdminBearerToken(req: IncomingMessage): boolean {
   const raw = req.headers['authorization'];
   const header = Array.isArray(raw) ? raw[0] : raw || '';
   if (!header.startsWith('Bearer ')) return false;
@@ -262,6 +341,26 @@ export async function handleTawridaApiRequest(
   const parsedUrl = new URL(rawUrl, 'http://localhost');
   const pathname = parsedUrl.pathname;
   const method = (req.method || 'GET').toUpperCase();
+  const clientIp = getClientIp(req);
+
+  await ensureDbLoaded();
+
+  // Rate limit public customer lookup endpoints (30 requests / minute per IP)
+  if (
+    method === 'GET' &&
+    (pathname === '/api/tawrida/customer-portal' ||
+      pathname === '/api/tawrida/last-order' ||
+      pathname === '/api/tawrida/credit-eligibility' ||
+      pathname === '/api/tawrida/invoice')
+  ) {
+    if (!checkRateLimit(`lookup:${clientIp}`, 30, 60_000)) {
+      sendJson(res, 429, {
+        success: false,
+        error: 'تم تجاوز الحد المسموح للطلبات. يرجى المحاولة بعد دقيقة.',
+      });
+      return true;
+    }
+  }
 
   // 1. GET /api/tawrida/bootstrap (Public storefront data only — strips admin-only costPrice, NO orders or ledgers)
   if (pathname === '/api/tawrida/bootstrap' && method === 'GET') {
@@ -487,22 +586,26 @@ export async function handleTawridaApiRequest(
 
       // Decrement product stock atomically
       const qtyByProduct = new Map(calc.items.map((i) => [i.productId, i.quantity]));
+      const touchedProducts: WholesaleProduct[] = [];
       db.products = db.products.map((p) => {
         const orderedQty = qtyByProduct.get(p.id);
         if (!orderedQty) return p;
         const nextStock = Math.max(0, Math.round((p.stockQuantity - orderedQty) * 1000) / 1000);
-        return {
+        const updatedProduct: WholesaleProduct = {
           ...p,
           stockQuantity: nextStock,
           inStock: nextStock > 0 ? p.inStock : false,
           updatedAt: nowIso,
         };
+        touchedProducts.push(updatedProduct);
+        return updatedProduct;
       });
 
       // Charge credit account & append immutable ledger entry if monthly_tab
+      let createdLedgerEntry: CreditLedgerEntry | undefined;
       if (creditAccount) {
         const nextBalance = Math.round((creditAccount.currentBalance + calc.grandTotal) * 100) / 100;
-        const ledgerEntry: CreditLedgerEntry = {
+        createdLedgerEntry = {
           id: `led-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
           accountId: creditAccount.id,
           type: 'charge',
@@ -514,7 +617,7 @@ export async function handleTawridaApiRequest(
         };
         creditAccount.currentBalance = nextBalance;
         creditAccount.updatedAt = nowIso;
-        creditAccount.ledger = [ledgerEntry, ...(creditAccount.ledger || [])];
+        creditAccount.ledger = [createdLedgerEntry, ...(creditAccount.ledger || [])];
       }
 
       const newOrder: B2BOrder = {
@@ -543,6 +646,11 @@ export async function handleTawridaApiRequest(
 
       db.orders = [newOrder, ...db.orders].slice(0, 500);
       await persistDb(db);
+      await Promise.all([
+        saveOrderToCloud(newOrder),
+        touchedProducts.length > 0 ? bulkSaveProductsToCloud(touchedProducts) : Promise.resolve(),
+        creditAccount ? saveCreditAccountToCloud(creditAccount, createdLedgerEntry) : Promise.resolve(),
+      ]);
 
       sendJson(res, 200, { success: true, order: newOrder });
       return true;
@@ -562,17 +670,21 @@ export async function handleTawridaApiRequest(
   if (pathname === '/api/tawrida/admin/auth-status' && method === 'GET') {
     const db = readDb();
     sendJson(res, 200, {
-      hasEnvPasscode: Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim()),
+      hasEnvPasscode: Boolean(getEnvAdminPasscode()),
       hasClaimedPasscode: Boolean(db.adminCredential?.hash),
-      ownerEmail: OWNER_ADMIN_EMAIL,
+      ownerEmail: OWNER_ADMIN_EMAIL.replace(/(^.).+(@.*$)/, '$1***$2'),
     });
     return true;
   }
 
   if (pathname === '/api/tawrida/admin/claim-passcode' && method === 'POST') {
+    if (!checkRateLimit(`admin-claim:${clientIp}`, 5, 15 * 60_000)) {
+      sendJson(res, 429, { success: false, error: 'محاولات كثيرة جداً. يرجى الانتظار.' });
+      return true;
+    }
     try {
       const db = readDb();
-      if (process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim()) {
+      if (getEnvAdminPasscode()) {
         sendJson(res, 403, { success: false, error: 'تم تعيين كلمة مرور الإدارة عبر إعدادات الخادم.' });
         return true;
       }
@@ -593,6 +705,7 @@ export async function handleTawridaApiRequest(
         claimedAt: new Date().toISOString(),
       };
       await persistDb(db);
+      await saveAdminCredentialToCloud(db.adminCredential);
       const token = issueAdminBearerToken('owner_passcode');
       sendJson(res, 200, { success: true, token });
       return true;
@@ -603,6 +716,13 @@ export async function handleTawridaApiRequest(
   }
 
   if (pathname === '/api/tawrida/admin/login' && method === 'POST') {
+    if (!checkRateLimit(`admin-login:${clientIp}`, 10, 5 * 60_000)) {
+      sendJson(res, 429, {
+        success: false,
+        error: 'تم تجاوز عدد محاولات تسجيل الدخول. يرجى المحاولة بعد 5 دقائق.',
+      });
+      return true;
+    }
     try {
       const body = JSON.parse((await readBody(req)) || '{}') as {
         passcode?: string;
@@ -615,7 +735,7 @@ export async function handleTawridaApiRequest(
         if (!validOwner) {
           sendJson(res, 403, {
             success: false,
-            error: `هذا الحساب غير مصرح له بالدخول. يرجى تسجيل الدخول بحساب المالك (${OWNER_ADMIN_EMAIL}).`,
+            error: 'هذا الحساب غير مصرح له بالدخول. يرجى تسجيل الدخول بحساب المالك المعتمد.',
           });
           return true;
         }
@@ -631,7 +751,7 @@ export async function handleTawridaApiRequest(
         return true;
       }
 
-      const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+      const envPasscode = getEnvAdminPasscode();
       if (envPasscode) {
         if (!timingSafeStringEqual(passcode, envPasscode)) {
           sendJson(res, 401, { success: false, error: 'رمز الدخول غير صحيح.' });
@@ -745,6 +865,7 @@ export async function handleTawridaApiRequest(
         };
 
         await persistDb(db);
+        await saveConfigToCloud(db.config);
         sendJson(res, 200, { success: true, config: db.config });
         return true;
       } catch {
@@ -789,6 +910,7 @@ export async function handleTawridaApiRequest(
         const product: WholesaleProduct = {
           id,
           sku,
+          ...(body.barcode?.trim() ? { barcode: body.barcode.trim().slice(0, 64) } : {}),
           nameAr,
           nameEn,
           category,
@@ -808,7 +930,7 @@ export async function handleTawridaApiRequest(
           inStock: body.inStock !== undefined ? Boolean(body.inStock) && stockQuantity > 0 : stockQuantity > 0,
           active: body.active !== undefined ? Boolean(body.active) : true,
           featured: Boolean(body.featured),
-          imageUrl: (body.imageUrl || '/images/catalog/takeaway-packaging.jpg').trim().slice(0, 500),
+          imageUrl: (body.imageUrl || '/images/catalog/takeaway-packaging.jpg').trim().slice(0, 1000),
           updatedAt: new Date().toISOString(),
         };
 
@@ -819,6 +941,7 @@ export async function handleTawridaApiRequest(
           db.products = [product, ...db.products];
         }
         await persistDb(db);
+        await saveProductToCloud(product);
         sendJson(res, 200, { success: true, product, products: db.products });
         return true;
       } catch {
@@ -841,6 +964,7 @@ export async function handleTawridaApiRequest(
 
         const nowIso = new Date().toISOString();
         const bySku = new Map(db.products.map((p) => [p.sku.toLowerCase(), p]));
+        const savedBatch: WholesaleProduct[] = [];
         let importedCount = 0;
 
         for (const item of incoming.slice(0, 300)) {
@@ -882,15 +1006,17 @@ export async function handleTawridaApiRequest(
             active: item.active !== false,
             featured: Boolean(item.featured),
             imageUrl:
-              (item.imageUrl || existing?.imageUrl || '/images/catalog/takeaway-packaging.jpg').slice(0, 500),
+              (item.imageUrl || existing?.imageUrl || '/images/catalog/takeaway-packaging.jpg').slice(0, 1000),
             updatedAt: nowIso,
           };
           bySku.set(merged.sku.toLowerCase(), merged);
+          savedBatch.push(merged);
           importedCount++;
         }
 
         db.products = Array.from(bySku.values());
         await persistDb(db);
+        await bulkSaveProductsToCloud(savedBatch);
         sendJson(res, 200, { success: true, importedCount, products: db.products });
         return true;
       } catch {
@@ -901,9 +1027,14 @@ export async function handleTawridaApiRequest(
 
     // DELETE /api/tawrida/admin/products/:id
     if (pathname.startsWith('/api/tawrida/admin/products/') && method === 'DELETE') {
-      const productId = decodeURIComponent(pathname.slice('/api/tawrida/admin/products/'.length));
+      const productId = safeDecodeURIComponent(pathname.slice('/api/tawrida/admin/products/'.length));
+      if (!productId) {
+        sendJson(res, 400, { success: false, error: 'معرف الصنف غير صالح.' });
+        return true;
+      }
       db.products = db.products.filter((p) => p.id !== productId);
       await persistDb(db);
+      await deleteProductFromCloud(productId);
       sendJson(res, 200, { success: true, products: db.products });
       return true;
     }
@@ -915,11 +1046,15 @@ export async function handleTawridaApiRequest(
       method === 'PATCH'
     ) {
       try {
-        const orderId = decodeURIComponent(
+        const orderId = safeDecodeURIComponent(
           pathname
             .slice('/api/tawrida/admin/orders/'.length)
             .slice(0, -'/items'.length)
         );
+        if (!orderId) {
+          sendJson(res, 400, { success: false, error: 'معرف الطلب غير صالح.' });
+          return true;
+        }
         const idx = db.orders.findIndex((o) => o.id === orderId);
         if (idx < 0) {
           sendJson(res, 404, { success: false, error: 'الطلب غير موجود.' });
@@ -954,22 +1089,27 @@ export async function handleTawridaApiRequest(
         const nowIso = recalc.updatedOrder.updatedAt;
 
         // Reconcile warehouse stock deltas
+        const touchedProducts: WholesaleProduct[] = [];
         if (recalc.stockDeltas.length > 0) {
           const deltaMap = new Map(recalc.stockDeltas.map((d) => [d.productId, d.delta]));
           db.products = db.products.map((p) => {
             const delta = deltaMap.get(p.id);
             if (!delta) return p;
             const nextStock = Math.max(0, Math.round((p.stockQuantity + delta) * 1000) / 1000);
-            return {
+            const updatedP: WholesaleProduct = {
               ...p,
               stockQuantity: nextStock,
               inStock: nextStock > 0,
               updatedAt: nowIso,
             };
+            touchedProducts.push(updatedP);
+            return updatedP;
           });
         }
 
         // Reconcile monthly tab balance if order is on_tab and grandTotal changed
+        let adjustedAccount: CreditAccount | undefined;
+        let adjustedLedgerEntry: CreditLedgerEntry | undefined;
         if (existing.paymentStatus === 'on_tab' && recalc.creditDelta !== 0) {
           const acc = existing.creditAccountId
             ? db.creditAccounts.find((a) => a.id === existing.creditAccountId)
@@ -982,7 +1122,7 @@ export async function handleTawridaApiRequest(
               Math.round((acc.currentBalance + recalc.creditDelta) * 100) / 100
             );
             const absDiff = Math.abs(recalc.creditDelta);
-            const ledgerEntry: CreditLedgerEntry = {
+            adjustedLedgerEntry = {
               id: `led-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
               accountId: acc.id,
               type: recalc.creditDelta > 0 ? 'charge' : 'payment',
@@ -997,12 +1137,18 @@ export async function handleTawridaApiRequest(
             };
             acc.currentBalance = nextBalance;
             acc.updatedAt = nowIso;
-            acc.ledger = [ledgerEntry, ...(acc.ledger || [])];
+            acc.ledger = [adjustedLedgerEntry, ...(acc.ledger || [])];
+            adjustedAccount = acc;
           }
         }
 
         db.orders[idx] = recalc.updatedOrder;
         await persistDb(db);
+        await Promise.all([
+          saveOrderToCloud(recalc.updatedOrder),
+          touchedProducts.length > 0 ? bulkSaveProductsToCloud(touchedProducts) : Promise.resolve(),
+          adjustedAccount ? saveCreditAccountToCloud(adjustedAccount, adjustedLedgerEntry) : Promise.resolve(),
+        ]);
         sendJson(res, 200, {
           success: true,
           order: recalc.updatedOrder,
@@ -1019,7 +1165,11 @@ export async function handleTawridaApiRequest(
     // PATCH /api/tawrida/admin/orders/:id
     if (pathname.startsWith('/api/tawrida/admin/orders/') && method === 'PATCH') {
       try {
-        const orderId = decodeURIComponent(pathname.slice('/api/tawrida/admin/orders/'.length));
+        const orderId = safeDecodeURIComponent(pathname.slice('/api/tawrida/admin/orders/'.length));
+        if (!orderId) {
+          sendJson(res, 400, { success: false, error: 'معرف الطلب غير صالح.' });
+          return true;
+        }
         const body = JSON.parse((await readBody(req)) || '{}') as {
           status?: B2BOrder['status'];
           paymentStatus?: B2BOrder['paymentStatus'];
@@ -1033,21 +1183,84 @@ export async function handleTawridaApiRequest(
         const existing = db.orders[idx];
         const validStatuses = ['new', 'preparing', 'out_for_delivery', 'delivered', 'cancelled'];
         const validPay = ['unpaid', 'paid', 'on_tab'];
+        const nextStatus =
+          body.status && validStatuses.includes(body.status) ? body.status : existing.status;
+        const nowIso = new Date().toISOString();
+        const isNewlyCancelled = existing.status !== 'cancelled' && nextStatus === 'cancelled';
+
+        // Return stock and reverse monthly_tab credit charge when an active order is cancelled
+        const restoredProducts: WholesaleProduct[] = [];
+        let refundedAccount: CreditAccount | undefined;
+        let refundLedgerEntry: CreditLedgerEntry | undefined;
+
+        if (isNewlyCancelled) {
+          const returnByProd = new Map(existing.items.map((i) => [i.productId, i.quantity]));
+          db.products = db.products.map((p) => {
+            const qty = returnByProd.get(p.id);
+            if (!qty) return p;
+            const nextStock = Math.max(0, Math.round((p.stockQuantity + qty) * 1000) / 1000);
+            const restored: WholesaleProduct = {
+              ...p,
+              stockQuantity: nextStock,
+              inStock: nextStock > 0,
+              updatedAt: nowIso,
+            };
+            restoredProducts.push(restored);
+            return restored;
+          });
+
+          if (existing.paymentStatus === 'on_tab' && existing.grandTotal > 0) {
+            const acc = existing.creditAccountId
+              ? db.creditAccounts.find((a) => a.id === existing.creditAccountId)
+              : db.creditAccounts.find(
+                  (a) =>
+                    normalizePhoneKey(a.contactPhone) === normalizePhoneKey(existing.contactPhone)
+                );
+            if (acc) {
+              const nextBalance = Math.max(
+                0,
+                Math.round((acc.currentBalance - existing.grandTotal) * 100) / 100
+              );
+              refundLedgerEntry = {
+                id: `led-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+                accountId: acc.id,
+                type: 'payment',
+                amount: existing.grandTotal,
+                balanceAfter: nextBalance,
+                orderId: existing.orderNumber,
+                note: `إلغاء طلب #${existing.orderNumber} (استرداد للآجل)`,
+                createdAt: nowIso,
+              };
+              acc.currentBalance = nextBalance;
+              acc.updatedAt = nowIso;
+              acc.ledger = [refundLedgerEntry, ...(acc.ledger || [])];
+              refundedAccount = acc;
+            }
+          }
+        }
+
         const updated: B2BOrder = {
           ...existing,
-          status: body.status && validStatuses.includes(body.status) ? body.status : existing.status,
+          status: nextStatus,
           paymentStatus:
-            body.paymentStatus && validPay.includes(body.paymentStatus)
-              ? body.paymentStatus
-              : existing.paymentStatus,
+            isNewlyCancelled && existing.paymentStatus === 'on_tab'
+              ? 'unpaid'
+              : body.paymentStatus && validPay.includes(body.paymentStatus)
+                ? body.paymentStatus
+                : existing.paymentStatus,
           deliveryNote:
             body.deliveryNote !== undefined
               ? body.deliveryNote.trim().slice(0, 300)
               : existing.deliveryNote,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         };
         db.orders[idx] = updated;
         await persistDb(db);
+        await Promise.all([
+          saveOrderToCloud(updated),
+          restoredProducts.length > 0 ? bulkSaveProductsToCloud(restoredProducts) : Promise.resolve(),
+          refundedAccount ? saveCreditAccountToCloud(refundedAccount, refundLedgerEntry) : Promise.resolve(),
+        ]);
         sendJson(res, 200, { success: true, order: updated });
         return true;
       } catch {
@@ -1113,6 +1326,7 @@ export async function handleTawridaApiRequest(
         }
 
         await persistDb(db);
+        await saveCreditAccountToCloud(saved);
         sendJson(res, 200, { success: true, account: saved, creditAccounts: db.creditAccounts });
         return true;
       } catch {
@@ -1128,11 +1342,15 @@ export async function handleTawridaApiRequest(
       method === 'POST'
     ) {
       try {
-        const accountId = decodeURIComponent(
+        const accountId = safeDecodeURIComponent(
           pathname
             .slice('/api/tawrida/admin/credit-accounts/'.length)
             .slice(0, -'/payment'.length)
         );
+        if (!accountId) {
+          sendJson(res, 400, { success: false, error: 'معرف الحساب غير صالح.' });
+          return true;
+        }
         const body = JSON.parse((await readBody(req)) || '{}') as {
           amount?: number;
           note?: string;
@@ -1164,6 +1382,7 @@ export async function handleTawridaApiRequest(
         acc.ledger = [entry, ...(acc.ledger || [])];
 
         await persistDb(db);
+        await saveCreditAccountToCloud(acc, entry);
         sendJson(res, 200, { success: true, account: acc, creditAccounts: db.creditAccounts });
         return true;
       } catch {

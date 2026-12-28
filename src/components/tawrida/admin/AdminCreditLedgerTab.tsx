@@ -158,6 +158,20 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
               className="w-full px-3 py-2.5 rounded-xl border border-slate-300 tabular-nums"
             />
           </label>
+          <label className="block space-y-1 text-xs sm:col-span-3">
+            <span className="font-bold text-slate-700">
+              {lang === 'ar' ? 'ملاحظات (اختياري)' : 'Notes (optional)'}
+            </span>
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder={
+                lang === 'ar' ? 'مثال: سداد كل يوم 1 ميلادي' : 'e.g. Settles on 1st of each month'
+              }
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-300"
+            />
+          </label>
           <button
             type="submit"
             disabled={busyId === 'new'}
@@ -170,25 +184,81 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
 
       {/* Accounts List */}
       <div className="space-y-3">
+        {accounts.length === 0 && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
+            {lang === 'ar'
+              ? 'لا توجد مطاعم معتمدة للآجل الشهري حالياً. اضغط "اعتماد مطعم جديد" لإضافة أول حساب.'
+              : 'No approved monthly-tab restaurants yet. Click "Approve Restaurant" to add one.'}
+          </div>
+        )}
         {accounts.map((acc) => {
           const remaining = Math.max(0, acc.creditLimit - acc.currentBalance);
+          const isOverLimit = acc.creditLimit > 0 && acc.currentBalance > acc.creditLimit;
           const draft = paymentDrafts[acc.id] || { amount: '', note: '' };
           const isExpanded = expandedId === acc.id;
 
           return (
             <article
               key={acc.id}
-              className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3"
+              className={`bg-white border rounded-2xl p-4 sm:p-5 space-y-3 ${
+                !acc.active
+                  ? 'border-slate-300 opacity-75'
+                  : isOverLimit
+                    ? 'border-rose-300 bg-rose-50/30'
+                    : 'border-slate-200'
+              }`}
               data-testid={`credit-account-${acc.id}`}
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-0.5">
-                  <h3 className="text-base font-extrabold text-[#0F172A]">{acc.restaurantName}</h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-base font-extrabold text-[#0F172A]">{acc.restaurantName}</h3>
+                    {!acc.active && (
+                      <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[11px] font-extrabold">
+                        {lang === 'ar' ? 'موقوف' : 'Suspended'}
+                      </span>
+                    )}
+                    {isOverLimit && (
+                      <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-extrabold">
+                        {lang === 'ar' ? 'تجاوز الحد الائتماني' : 'Over Limit'}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyId === acc.id}
+                      onClick={async () => {
+                        setBusyId(acc.id);
+                        try {
+                          await onUpsertAccount({
+                            id: acc.id,
+                            restaurantName: acc.restaurantName,
+                            contactPhone: acc.contactPhone,
+                            creditLimit: acc.creditLimit,
+                            active: !acc.active,
+                            notes: acc.notes,
+                          });
+                        } finally {
+                          setBusyId(null);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-600 cursor-pointer"
+                    >
+                      {acc.active
+                        ? lang === 'ar'
+                          ? 'إيقاف مؤقت'
+                          : 'Suspend'
+                        : lang === 'ar'
+                          ? 'تفعيل'
+                          : 'Activate'}
+                    </button>
+                  </div>
                   <p className="text-xs text-slate-500 tabular-nums">
                     {acc.contactPhone} · {lang === 'ar' ? 'الحد الشهري:' : 'Limit:'}{' '}
                     <strong className="text-[#0F2942]">{formatSAR(acc.creditLimit, lang)}</strong> ·{' '}
                     {lang === 'ar' ? 'المتبقي:' : 'Available:'}{' '}
-                    <strong className="text-[#059669]">{formatSAR(remaining, lang)}</strong>
+                    <strong className={isOverLimit ? 'text-rose-600' : 'text-[#059669]'}>
+                      {formatSAR(remaining, lang)}
+                    </strong>
                   </p>
                   {acc.notes && <p className="text-xs text-slate-500">{acc.notes}</p>}
                 </div>
@@ -199,7 +269,11 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                   </span>
                   <span
                     className={`text-lg font-extrabold tabular-nums ${
-                      acc.currentBalance > 0 ? 'text-amber-700' : 'text-[#059669]'
+                      isOverLimit
+                        ? 'text-rose-600'
+                        : acc.currentBalance > 0
+                          ? 'text-amber-700'
+                          : 'text-[#059669]'
                     }`}
                   >
                     {formatSAR(acc.currentBalance, lang)}
@@ -211,8 +285,8 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
                 <input
                   type="number"
-                  min="1"
-                  step="1"
+                  min="0.01"
+                  step="0.01"
                   value={draft.amount}
                   onChange={(e) =>
                     setPaymentDrafts((prev) => ({
@@ -223,6 +297,20 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                   placeholder={lang === 'ar' ? 'مبلغ السداد (ر.س)' : 'Payment amount (SAR)'}
                   className="w-40 px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
                 />
+                {acc.currentBalance > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPaymentDrafts((prev) => ({
+                        ...prev,
+                        [acc.id]: { ...draft, amount: acc.currentBalance.toFixed(2) },
+                      }))
+                    }
+                    className="px-2.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-[11px] font-bold cursor-pointer"
+                  >
+                    {lang === 'ar' ? 'كامل الرصيد' : 'Full Balance'}
+                  </button>
+                )}
                 <input
                   type="text"
                   value={draft.note}

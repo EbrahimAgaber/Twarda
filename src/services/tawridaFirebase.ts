@@ -12,7 +12,6 @@ import {
   getFirestore,
   doc,
   getDoc,
-  getDocFromServer,
   getDocs,
   setDoc,
   updateDoc,
@@ -102,17 +101,7 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection(): Promise<void> {
-  if (typeof window === 'undefined') return;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-void testConnection();
+// Connection is verified lazily via real-time config/products listeners.
 
 export function isVerifiedOwnerAdmin(user: FirebaseUser | null): boolean {
   if (!user || !user.email) return false;
@@ -332,32 +321,49 @@ export async function syncConfigToFirestore(config: StoreConfig): Promise<void> 
 
 export async function syncProductToFirestore(product: WholesaleProduct): Promise<void> {
   if (!isVerifiedOwnerAdmin(auth.currentUser)) return;
+  const { costPrice, ...publicProduct } = product;
   try {
     const payload = stripUndefined({
-      ...product,
-      imageUrl: (product.imageUrl || '').slice(0, 500),
+      ...publicProduct,
+      imageUrl: (publicProduct.imageUrl || '').slice(0, 1000),
     } as unknown as Record<string, unknown>);
     await setDoc(doc(db, 'products', product.id), payload);
+    if (typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice >= 0) {
+      await setDoc(doc(db, 'productSecrets', product.id), {
+        id: product.id,
+        costPrice,
+        updatedAt: product.updatedAt || new Date().toISOString(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `products/${product.id}`);
   }
 }
 
 /**
- * Chunked batch write (400 docs/batch) just like Quick E-Commerce for fast bulk CSV imports.
+ * Chunked batch write (200 products / 400 docs per batch) for fast bulk CSV imports.
+ * Stores costPrice in admin-only /productSecrets so it is never exposed on public /products.
  */
 export async function bulkSyncProductsToFirestore(products: WholesaleProduct[]): Promise<void> {
   if (!isVerifiedOwnerAdmin(auth.currentUser) || products.length === 0) return;
-  const CHUNK_SIZE = 400;
+  const CHUNK_SIZE = 200;
   for (let i = 0; i < products.length; i += CHUNK_SIZE) {
     const chunk = products.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);
     for (const product of chunk) {
+      const { costPrice, ...publicProduct } = product;
       const payload = stripUndefined({
-        ...product,
-        imageUrl: (product.imageUrl || '').slice(0, 500),
+        ...publicProduct,
+        imageUrl: (publicProduct.imageUrl || '').slice(0, 1000),
       } as unknown as Record<string, unknown>);
       batch.set(doc(db, 'products', product.id), payload);
+      if (typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice >= 0) {
+        batch.set(doc(db, 'productSecrets', product.id), {
+          id: product.id,
+          costPrice,
+          updatedAt: product.updatedAt || new Date().toISOString(),
+        });
+      }
     }
     try {
       await batch.commit();
@@ -371,17 +377,15 @@ export async function deleteProductFromFirestore(productId: string): Promise<voi
   if (!isVerifiedOwnerAdmin(auth.currentUser)) return;
   try {
     await deleteDoc(doc(db, 'products', productId));
+    await deleteDoc(doc(db, 'productSecrets', productId)).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
   }
 }
 
-export async function syncOrderToFirestore(order: B2BOrder): Promise<void> {
-  try {
-    await setDoc(doc(db, 'orders', order.id), stripUndefined(order as unknown as Record<string, unknown>));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `orders/${order.id}`);
-  }
+export async function syncOrderToFirestore(_order: B2BOrder): Promise<void> {
+  // Orders are persisted authoritatively server-side via Firebase Admin SDK in POST /api/tawrida/orders.
+  // Direct unauthenticated client writes to /orders are blocked by Firestore security rules.
 }
 
 export async function updateOrderInFirestore(

@@ -264,15 +264,42 @@ test('strict pagination bounds DOM to 36 items per page', () => {
   assert.equal(p2.currentPage, 2);
 });
 
-test('evaluateCutoffStatus accurately detects before and after cutoff', () => {
-  const before = evaluateCutoffStatus(DEFAULT_STORE_CONFIG, new Date(2026, 11, 28, 18, 30));
+test('evaluateCutoffStatus accurately detects before and after cutoff in Asia/Riyadh time', () => {
+  const before = evaluateCutoffStatus(DEFAULT_STORE_CONFIG, new Date('2026-12-28T18:30:00+03:00'));
   assert.equal(before.isBeforeCutoff, true);
   assert.equal(before.targetDeliveryDate, '2026-12-29');
   assert.equal(before.minutesUntilCutoff, 210);
 
-  const after = evaluateCutoffStatus(DEFAULT_STORE_CONFIG, new Date(2026, 11, 28, 22, 15));
+  const after = evaluateCutoffStatus(DEFAULT_STORE_CONFIG, new Date('2026-12-28T22:15:00+03:00'));
   assert.equal(after.isBeforeCutoff, false);
   assert.equal(after.targetDeliveryDate, '2026-12-30');
+
+  // Post-midnight cutoff (01:00 KSA for same-day 07:00 morning run)
+  const lateCutoffCfg = { ...DEFAULT_STORE_CONFIG, cutoffTime: '01:00', deliveryTime: '07:00' };
+  const sameDay = evaluateCutoffStatus(lateCutoffCfg, new Date('2026-12-29T00:30:00+03:00'));
+  assert.equal(sameDay.isBeforeCutoff, true);
+  assert.equal(sameDay.targetDeliveryDate, '2026-12-29');
+  assert.equal(sameDay.minutesUntilCutoff, 30);
+});
+
+test('calculateAuthoritativeOrder computes 15% VAT accurately for phase_1 inclusive and exclusive configs', () => {
+  const vatInclusive = calculateAuthoritativeOrder(
+    [{ productId: 'tw-dsp-001', quantity: 2 }], // 2 * 148 = 296 (free delivery)
+    SAMPLE_PRODUCTS,
+    { ...DEFAULT_STORE_CONFIG, zatcaComplianceType: 'phase_1', pricesIncludeVat: true, vatRate: 0.15 }
+  );
+  assert.equal(vatInclusive.valid, true);
+  assert.equal(vatInclusive.grandTotal, 296);
+  assert.equal(vatInclusive.vatAmount, 38.61);
+
+  const vatExclusive = calculateAuthoritativeOrder(
+    [{ productId: 'tw-dsp-001', quantity: 2 }],
+    SAMPLE_PRODUCTS,
+    { ...DEFAULT_STORE_CONFIG, zatcaComplianceType: 'phase_1', pricesIncludeVat: false, vatRate: 0.15 }
+  );
+  assert.equal(vatExclusive.valid, true);
+  assert.equal(vatExclusive.vatAmount, 44.4);
+  assert.equal(vatExclusive.grandTotal, 340.4);
 });
 
 test('calculateAuthoritativeOrder enforces MOQ, stock, sale price, and free delivery', () => {

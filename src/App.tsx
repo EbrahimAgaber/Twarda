@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { Phone, ShoppingBag } from 'lucide-react';
 import type {
   B2BOrder,
@@ -29,8 +29,13 @@ import { WholesaleCheckoutModal } from './components/tawrida/WholesaleCheckoutMo
 import { OrderConfirmationModal } from './components/tawrida/OrderConfirmationModal';
 import { TawridaInvoiceModal } from './components/tawrida/TawridaInvoiceModal';
 import { CustomerOrdersPortalModal } from './components/tawrida/CustomerOrdersPortalModal';
-import { AdminAuthGate } from './components/tawrida/admin/AdminAuthGate';
-import { AdminDashboard } from './components/tawrida/admin/AdminDashboard';
+
+const AdminAuthGate = lazy(() =>
+  import('./components/tawrida/admin/AdminAuthGate').then((m) => ({ default: m.AdminAuthGate }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/tawrida/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
 
 const STORAGE_CART_KEY = 'tawrida_cart_v1';
 const STORAGE_PROFILE_KEY = 'tawrida_profile_v1';
@@ -202,7 +207,7 @@ export default function App() {
   );
 
   const handleRepeatOrder = useCallback(
-    (summary: RepeatableOrderSummary) => {
+    (summary: RepeatableOrderSummary): number => {
       const nextEntries: CartEntry[] = [];
       for (const item of summary.items) {
         const prod = productMap.get(item.productId);
@@ -214,6 +219,7 @@ export default function App() {
         setCart(nextEntries);
         setCartOpen(true);
       }
+      return nextEntries.length;
     },
     [productMap]
   );
@@ -311,18 +317,26 @@ export default function App() {
   const toggleLang = () => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'));
 
   if (route === 'admin') {
+    const adminFallback = (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6 text-sm font-bold text-[#0F2942]">
+        {lang === 'ar' ? 'جاري تحميل لوحة الإدارة...' : 'Loading Owner Admin...'}
+      </div>
+    );
+
     if (!adminAuthenticated) {
       return (
-        <AdminAuthGate
-          lang={lang}
-          onAuthenticated={() => setAdminAuthenticated(true)}
-          onBackToStore={() => navigateTo('store')}
-        />
+        <Suspense fallback={adminFallback}>
+          <AdminAuthGate
+            lang={lang}
+            onAuthenticated={() => setAdminAuthenticated(true)}
+            onBackToStore={() => navigateTo('store')}
+          />
+        </Suspense>
       );
     }
 
     return (
-      <>
+      <Suspense fallback={adminFallback}>
         <AdminDashboard
           lang={lang}
           onToggleLang={toggleLang}
@@ -337,7 +351,7 @@ export default function App() {
           lang={lang}
           onClose={() => setInvoiceOrder(null)}
         />
-      </>
+      </Suspense>
     );
   }
 
@@ -356,7 +370,7 @@ export default function App() {
         onNavigateHome={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
       />
 
-      <main className="max-w-7xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-4 sm:space-y-5 flex-1 pb-24 sm:pb-10">
+      <main className="no-print max-w-7xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-4 sm:space-y-5 flex-1 pb-24 sm:pb-10">
         {/* Compact B2B Store Heading */}
         <div className="flex flex-wrap items-end justify-between gap-2 px-1">
           <div>

@@ -68,24 +68,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Real-time Firestore + Server subscription (identical ergonomics to Quick E-Commerce)
   useEffect(() => {
     setLoading(true);
-    let initialProducts: WholesaleProduct[] = [];
-    let initialConfig: StoreConfig = DEFAULT_STORE_CONFIG;
+    let latestProducts: WholesaleProduct[] = [];
+    let hasReceivedProducts = false;
+    let latestConfig: StoreConfig = DEFAULT_STORE_CONFIG;
+    let didInitialTabSwitch = false;
 
     const unsubscribe = TawridaStoreManager.subscribeAdminPortal({
       onConfig: (nextCfg) => {
-        initialConfig = nextCfg;
+        latestConfig = nextCfg;
         setConfig(nextCfg);
-        onPublicDataChanged(nextCfg, initialProducts);
+        if (hasReceivedProducts) {
+          onPublicDataChanged(nextCfg, latestProducts);
+        }
       },
       onProducts: (nextProducts) => {
-        initialProducts = nextProducts;
+        latestProducts = nextProducts;
+        hasReceivedProducts = true;
         setProducts(nextProducts);
-        onPublicDataChanged(initialConfig, nextProducts);
+        onPublicDataChanged(latestConfig, nextProducts);
       },
       onOrders: (nextOrders) => {
         setOrders(nextOrders);
-        if (nextOrders.some((o) => o.status === 'new')) {
-          setActiveTab((curr) => (curr === 'catalog' && initialProducts.length > 0 ? 'orders' : curr));
+        if (!didInitialTabSwitch && nextOrders.some((o) => o.status === 'new')) {
+          didInitialTabSwitch = true;
+          setActiveTab((curr) => (curr === 'catalog' && latestProducts.length > 0 ? 'orders' : curr));
         }
       },
       onCreditAccounts: (nextAccounts) => {

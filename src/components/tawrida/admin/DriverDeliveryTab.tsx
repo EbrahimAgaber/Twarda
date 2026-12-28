@@ -405,8 +405,11 @@ export const DriverDeliveryTab: React.FC<DriverDeliveryTabProps> = ({
                           onClick={() =>
                             handleQuickAction(order, {
                               status: 'delivered',
-                              paymentStatus:
-                                order.paymentMethod === 'monthly_tab' ? 'on_tab' : 'paid',
+                              ...(order.paymentMethod === 'cod'
+                                ? { paymentStatus: 'paid' }
+                                : order.paymentMethod === 'monthly_tab'
+                                  ? { paymentStatus: 'on_tab' }
+                                  : {}),
                             })
                           }
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold cursor-pointer min-h-[40px]"

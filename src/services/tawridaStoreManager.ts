@@ -225,13 +225,16 @@ export class TawridaStoreManager {
     // 1. Fetch authoritative admin state from API
     fetchAdminState()
       .then((state) => {
-        if (!active) return;
+        if (!active || !state || !state.config) return;
+        const products = Array.isArray(state.products) ? state.products : [];
+        const orders = Array.isArray(state.orders) ? state.orders : [];
+        const creditAccounts = Array.isArray(state.creditAccounts) ? state.creditAccounts : [];
         this.writeCachedConfig(state.config);
-        void this.writeCachedProducts(state.products);
+        void this.writeCachedProducts(products);
         callbacks.onConfig(state.config);
-        callbacks.onProducts(state.products);
-        handleOrdersSnapshot(state.orders);
-        callbacks.onCreditAccounts(state.creditAccounts);
+        callbacks.onProducts(products);
+        handleOrdersSnapshot(orders);
+        callbacks.onCreditAccounts(creditAccounts);
         callbacks.onLoaded?.();
       })
       .catch((err) => {
@@ -256,7 +259,7 @@ export class TawridaStoreManager {
       );
       unsubs.push(
         subscribeAdminProducts((cloudProducts) => {
-          if (active && cloudProducts.length > 0) {
+          if (active) {
             void this.writeCachedProducts(cloudProducts);
             callbacks.onProducts(cloudProducts);
           }
@@ -264,14 +267,14 @@ export class TawridaStoreManager {
       );
       unsubs.push(
         subscribeAdminOrders((cloudOrders) => {
-          if (active && cloudOrders.length > 0) {
+          if (active) {
             handleOrdersSnapshot(cloudOrders);
           }
         })
       );
       unsubs.push(
         subscribeAdminCreditAccounts((cloudAccounts) => {
-          if (active && cloudAccounts.length > 0) {
+          if (active) {
             callbacks.onCreditAccounts(cloudAccounts);
           }
         })
@@ -283,7 +286,7 @@ export class TawridaStoreManager {
       if (!active || isVerifiedOwnerAdmin(auth.currentUser)) return;
       fetchAdminState()
         .then((state) => {
-          if (!active) return;
+          if (!active || !Array.isArray(state?.orders)) return;
           handleOrdersSnapshot(state.orders);
         })
         .catch(() => {});

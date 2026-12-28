@@ -141,14 +141,29 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
                     </h3>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                    <span className="inline-flex items-center gap-1 tabular-nums">
+                    <a
+                      href={`tel:${order.contactPhone}`}
+                      className="inline-flex items-center gap-1 hover:text-[#059669] underline-offset-2 hover:underline tabular-nums"
+                    >
                       <Phone className="w-3.5 h-3.5 text-slate-400" />
                       {order.contactPhone}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                      {order.deliveryAddress}
-                    </span>
+                    </a>
+                    {order.gpsUrl ? (
+                      <a
+                        href={order.gpsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[#059669] font-semibold hover:underline"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        {order.deliveryAddress}
+                      </a>
+                    ) : (
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                        {order.deliveryAddress}
+                      </span>
+                    )}
                     <span className="inline-flex items-center gap-1 tabular-nums">
                       <Clock className="w-3.5 h-3.5 text-slate-400" />
                       {lang === 'ar' ? `دفعة ${order.cutoffBatchDate}` : `Batch ${order.cutoffBatchDate}`}
@@ -204,9 +219,21 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
                   <select
                     value={order.status}
                     disabled={busyId === order.id}
-                    onChange={(e) =>
-                      handlePatch(order.id, { status: e.target.value as OrderStatus })
-                    }
+                    onChange={(e) => {
+                      const nextStatus = e.target.value as OrderStatus;
+                      if (
+                        nextStatus === 'cancelled' &&
+                        order.status !== 'cancelled' &&
+                        !window.confirm(
+                          lang === 'ar'
+                            ? `هل أنت متأكد من إلغاء الطلب #${order.orderNumber}؟ سيتم إرجاع المخزون وتسوية الآجل تلقائياً.`
+                            : `Cancel order #${order.orderNumber}? Stock and monthly-tab balance will be refunded automatically.`
+                        )
+                      ) {
+                        return;
+                      }
+                      handlePatch(order.id, { status: nextStatus });
+                    }}
                     className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold text-[#0F2942] min-h-[40px]"
                     aria-label={lang === 'ar' ? 'حالة الطلب' : 'Order status'}
                   >

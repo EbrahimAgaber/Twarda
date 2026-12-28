@@ -34,11 +34,35 @@ function adminHeaders(): Record<string, string> {
 }
 
 async function parseJson<T>(res: Response): Promise<T> {
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const isJson = contentType.includes('application/json');
+  const rawText = await res.text().catch(() => '');
+
+  let data: unknown = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      throw new Error('استجابة غير صالحة من الخادم (Expected JSON response).');
+    }
   }
-  return data as T;
+
+  if (!res.ok) {
+    const errMsg =
+      data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : `HTTP ${res.status}`;
+    throw new Error(errMsg);
+  }
+
+  if (!isJson && data === null) {
+    throw new Error('الخادم لم يُرجع بيانات JSON صالحة.');
+  }
+
+  return (data ?? {}) as T;
 }
 
 export interface BootstrapPayload {

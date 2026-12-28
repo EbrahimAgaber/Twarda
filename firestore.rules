@@ -4,10 +4,102 @@ service cloud.firestore {
     // ===============================================================
     // Tawrida (توريدة) — Single-Store B2B Restaurant Supply Security Rules
     // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: config
+    // Document ID: 'store' (singleton)
+    // Fields:
+    //   - storeNameAr, storeNameEn: string (required, 1..120)
+    //   - cutoffTime, deliveryTime: string (required, HH:mm 24h)
+    //   - bannerNoticeAr, bannerNoticeEn: string (required, 0..240)
+    //   - whatsappNumber: string (required, 0..24)
+    //   - supportPhone: string (optional, 0..30)
+    //   - cityAr, cityEn: string (optional, 0..80)
+    //   - vatNumber, commercialRegister: string (optional, 0..40)
+    //   - zatcaComplianceType: string (optional, 'non_registered' | 'phase_1')
+    //   - pricesIncludeVat: bool (optional)
+    //   - vatRate: number (optional, 0..1)
+    //   - bankName: string (optional, 0..120)
+    //   - bankIban: string (optional, 0..64)
+    //   - bankAccountHolder: string (optional, 0..140)
+    //   - freeDeliveryThreshold, deliveryFee: number (optional, >= 0)
+    //   - isAcceptingOrders: bool (required)
+    //   - closedMessageAr, closedMessageEn: string (optional, 0..300)
+    //   - customCategories: list (optional, <= 30)
+    //   - updatedAt: string (required, 1..40)
+    //
+    // Collection: products (Public catalog — MUST NOT contain costPrice)
+    // Document ID: productId (^[a-zA-Z0-9_-]+$, 1..128)
+    // Fields:
+    //   - id: string (required, == productId, immutable)
+    //   - sku: string (required, 1..64)
+    //   - barcode: string (optional, 0..64)
+    //   - nameAr, nameEn: string (required, 1..160)
+    //   - category: string (required, 1..64, ^[a-zA-Z0-9_-]+$)
+    //   - subCategory: string (optional, 0..80)
+    //   - unit: string (required, 'carton' | 'sack' | 'crate' | 'pack' | 'kg')
+    //   - unitLabelAr, unitLabelEn: string (optional, 0..64)
+    //   - packSpecsAr, packSpecsEn: string (optional, 0..160)
+    //   - price: number (required, >= 0)
+    //   - salePrice: number (optional, >= 0)
+    //   - bulkTiers: list (optional, <= 10)
+    //   - moq: number (required, >= 1)
+    //   - step: number (optional, >= 1)
+    //   - stockQuantity: number (required, >= 0)
+    //   - inStock, active: bool (required)
+    //   - featured: bool (optional)
+    //   - imageUrl: string (optional, 0..1000)
+    //   - updatedAt: string (required, 1..40)
+    //
+    // Collection: productSecrets (Admin-only confidential wholesale costs)
+    // Document ID: productId (^[a-zA-Z0-9_-]+$, 1..128)
+    // Fields:
+    //   - id: string (optional, == productId)
+    //   - costPrice: number (required, >= 0)
+    //   - updatedAt: string (required, 1..40)
+    //
+    // Collection: orders (Server Admin SDK create only; Admin read/update; no delete)
+    // Document ID: orderId (^[a-zA-Z0-9_-]+$, 1..128)
+    // Fields:
+    //   - id: string (required, == orderId, immutable)
+    //   - orderNumber: string (required, 1..32, immutable)
+    //   - restaurantName: string (required, 2..140, immutable)
+    //   - contactPhone: string (required, 8..30, immutable)
+    //   - deliveryAddress: string (required, 3..300, immutable)
+    //   - gpsUrl: string (optional, 0..500, immutable)
+    //   - deliveryNote: string (optional, 0..500)
+    //   - paymentMethod: string (required, 'cod' | 'bank_transfer' | 'monthly_tab', immutable)
+    //   - paymentStatus: string (required, 'unpaid' | 'paid' | 'on_tab')
+    //   - status: string (required, 'new' | 'preparing' | 'out_for_delivery' | 'delivered' | 'cancelled')
+    //   - items: list (required, 1..100)
+    //   - itemsSummary: string (optional, 0..1000)
+    //   - subtotal, deliveryFee, vatAmount, grandTotal: number (required, >= 0)
+    //   - cutoffBatchDate: string (required, 1..20, immutable)
+    //   - creditAccountId: string (optional, 0..128, immutable)
+    //   - bankSenderName: string (optional, 0..140, immutable)
+    //   - adjustmentNote: string (optional, 0..300)
+    //   - adjustedAt: string (optional, 0..40)
+    //   - createdAt: string (required, 1..40, immutable)
+    //   - updatedAt: string (required, 1..40)
+    //
+    // Collection: creditAccounts (Admin-only, no delete)
+    // Document ID: accountId (^[a-zA-Z0-9_-]+$, 1..128)
+    // Subcollection: creditAccounts/{accountId}/ledger/{entryId} (Admin-only append)
+    //
+    // Collection: admins/{uid} (Self-read only, no client writes)
+    // Collection: adminMeta/{docId} (Server Admin SDK only)
+    // Collection: media/{mediaId} (Server Admin SDK only)
+    // ===============================================================
+
     // Default-deny catch-all
     match /{document=**} {
       allow read, write: if false;
     }
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
 
     function isSignedIn() {
       return request.auth != null;
@@ -24,8 +116,36 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
     function isValidStoreConfig(data) {
-      return data.keys().hasAll(['storeNameAr', 'storeNameEn', 'cutoffTime', 'deliveryTime', 'bannerNoticeAr', 'bannerNoticeEn', 'whatsappNumber', 'isAcceptingOrders', 'updatedAt']) &&
+      return data.keys().hasOnly([
+               'storeNameAr', 'storeNameEn', 'cutoffTime', 'deliveryTime',
+               'bannerNoticeAr', 'bannerNoticeEn', 'whatsappNumber', 'supportPhone',
+               'cityAr', 'cityEn', 'vatNumber', 'commercialRegister',
+               'zatcaComplianceType', 'pricesIncludeVat', 'vatRate',
+               'bankName', 'bankIban', 'bankAccountHolder',
+               'freeDeliveryThreshold', 'deliveryFee', 'isAcceptingOrders',
+               'closedMessageAr', 'closedMessageEn', 'customCategories', 'updatedAt'
+             ]) &&
+             data.keys().hasAll([
+               'storeNameAr', 'storeNameEn', 'cutoffTime', 'deliveryTime',
+               'bannerNoticeAr', 'bannerNoticeEn', 'whatsappNumber',
+               'isAcceptingOrders', 'updatedAt'
+             ]) &&
              data.storeNameAr is string && data.storeNameAr.size() > 0 && data.storeNameAr.size() <= 120 &&
              data.storeNameEn is string && data.storeNameEn.size() > 0 && data.storeNameEn.size() <= 120 &&
              data.cutoffTime is string && data.cutoffTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
@@ -33,32 +153,81 @@ service cloud.firestore {
              data.bannerNoticeAr is string && data.bannerNoticeAr.size() <= 240 &&
              data.bannerNoticeEn is string && data.bannerNoticeEn.size() <= 240 &&
              data.whatsappNumber is string && data.whatsappNumber.size() <= 24 &&
+             isValidOptionalString(data, 'supportPhone', 0, 30) &&
+             isValidOptionalString(data, 'cityAr', 0, 80) &&
+             isValidOptionalString(data, 'cityEn', 0, 80) &&
+             isValidOptionalString(data, 'vatNumber', 0, 40) &&
+             isValidOptionalString(data, 'commercialRegister', 0, 40) &&
+             (!('zatcaComplianceType' in data) || data.zatcaComplianceType in ['non_registered', 'phase_1']) &&
+             (!('pricesIncludeVat' in data) || data.pricesIncludeVat is bool) &&
+             (!('vatRate' in data) || (data.vatRate is number && data.vatRate >= 0 && data.vatRate <= 1)) &&
+             isValidOptionalString(data, 'bankName', 0, 120) &&
+             isValidOptionalString(data, 'bankIban', 0, 64) &&
+             isValidOptionalString(data, 'bankAccountHolder', 0, 140) &&
+             (!('freeDeliveryThreshold' in data) || (data.freeDeliveryThreshold is number && data.freeDeliveryThreshold >= 0)) &&
+             (!('deliveryFee' in data) || (data.deliveryFee is number && data.deliveryFee >= 0)) &&
              data.isAcceptingOrders is bool &&
+             isValidOptionalString(data, 'closedMessageAr', 0, 300) &&
+             isValidOptionalString(data, 'closedMessageEn', 0, 300) &&
              (!('customCategories' in data) || (data.customCategories is list && data.customCategories.size() <= 30)) &&
-             data.updatedAt is string;
+             data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
     }
 
     function isValidWholesaleProduct(data, productId) {
-      return data.keys().hasAll(['id', 'sku', 'nameAr', 'nameEn', 'category', 'unit', 'price', 'moq', 'stockQuantity', 'inStock', 'active', 'updatedAt']) &&
+      return !('costPrice' in data) &&
+             data.keys().hasOnly([
+               'id', 'sku', 'barcode', 'nameAr', 'nameEn', 'category', 'subCategory',
+               'unit', 'unitLabelAr', 'unitLabelEn', 'packSpecsAr', 'packSpecsEn',
+               'price', 'salePrice', 'bulkTiers', 'moq', 'step',
+               'stockQuantity', 'inStock', 'active', 'featured',
+               'imageUrl', 'updatedAt'
+             ]) &&
+             data.keys().hasAll([
+               'id', 'sku', 'nameAr', 'nameEn', 'category', 'unit',
+               'price', 'moq', 'stockQuantity', 'inStock', 'active', 'updatedAt'
+             ]) &&
              data.id == productId &&
              data.sku is string && data.sku.size() > 0 && data.sku.size() <= 64 &&
+             (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64)) &&
              data.nameAr is string && data.nameAr.size() > 0 && data.nameAr.size() <= 160 &&
              data.nameEn is string && data.nameEn.size() > 0 && data.nameEn.size() <= 160 &&
              data.category is string && data.category.size() > 0 && data.category.size() <= 64 && data.category.matches('^[a-zA-Z0-9_\\-]+$') &&
+             isValidOptionalString(data, 'subCategory', 0, 80) &&
              data.unit in ['carton', 'sack', 'crate', 'pack', 'kg'] &&
+             isValidOptionalString(data, 'unitLabelAr', 0, 64) &&
+             isValidOptionalString(data, 'unitLabelEn', 0, 64) &&
+             isValidOptionalString(data, 'packSpecsAr', 0, 160) &&
+             isValidOptionalString(data, 'packSpecsEn', 0, 160) &&
              data.price is number && data.price >= 0 &&
              (!('salePrice' in data) || (data.salePrice is number && data.salePrice >= 0)) &&
-             (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0)) &&
              (!('bulkTiers' in data) || (data.bulkTiers is list && data.bulkTiers.size() <= 10)) &&
              data.moq is number && data.moq >= 1 &&
+             (!('step' in data) || (data.step is number && data.step >= 1)) &&
              data.stockQuantity is number && data.stockQuantity >= 0 &&
              data.inStock is bool &&
              data.active is bool &&
-             data.updatedAt is string;
+             (!('featured' in data) || data.featured is bool) &&
+             isValidOptionalString(data, 'imageUrl', 0, 1000) &&
+             data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidProductSecret(data, productId) {
+      return data.keys().hasOnly(['id', 'costPrice', 'updatedAt']) &&
+             data.keys().hasAll(['costPrice', 'updatedAt']) &&
+             (!('id' in data) || data.id == productId) &&
+             data.costPrice is number && data.costPrice >= 0 &&
+             data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
     }
 
     function isValidOrderSchema(data, orderId) {
-      return data.keys().hasAll([
+      return data.keys().hasOnly([
+               'id', 'orderNumber', 'restaurantName', 'contactPhone', 'deliveryAddress',
+               'gpsUrl', 'deliveryNote', 'paymentMethod', 'paymentStatus', 'status',
+               'items', 'itemsSummary', 'subtotal', 'deliveryFee', 'vatAmount', 'grandTotal',
+               'cutoffBatchDate', 'creditAccountId', 'bankSenderName',
+               'adjustmentNote', 'adjustedAt', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasAll([
                'id', 'orderNumber', 'restaurantName', 'contactPhone', 'deliveryAddress',
                'paymentMethod', 'paymentStatus', 'status', 'items',
                'subtotal', 'deliveryFee', 'vatAmount', 'grandTotal',
@@ -69,23 +238,36 @@ service cloud.firestore {
              data.restaurantName is string && data.restaurantName.size() >= 2 && data.restaurantName.size() <= 140 &&
              data.contactPhone is string && data.contactPhone.size() >= 8 && data.contactPhone.size() <= 30 &&
              data.deliveryAddress is string && data.deliveryAddress.size() >= 3 && data.deliveryAddress.size() <= 300 &&
+             isValidOptionalString(data, 'gpsUrl', 0, 500) &&
+             isValidOptionalString(data, 'deliveryNote', 0, 500) &&
              data.paymentMethod in ['cod', 'bank_transfer', 'monthly_tab'] &&
              data.paymentStatus in ['unpaid', 'paid', 'on_tab'] &&
              data.status in ['new', 'preparing', 'out_for_delivery', 'delivered', 'cancelled'] &&
              data.items is list && data.items.size() > 0 && data.items.size() <= 100 &&
+             isValidOptionalString(data, 'itemsSummary', 0, 1000) &&
              data.subtotal is number && data.subtotal >= 0 &&
              data.deliveryFee is number && data.deliveryFee >= 0 &&
              data.vatAmount is number && data.vatAmount >= 0 &&
              data.grandTotal is number && data.grandTotal >= 0 &&
-             data.cutoffBatchDate is string && data.cutoffBatchDate.size() <= 20 &&
-             (!('adjustmentNote' in data) || (data.adjustmentNote is string && data.adjustmentNote.size() <= 300)) &&
-             (!('adjustedAt' in data) || (data.adjustedAt is string && data.adjustedAt.size() <= 40)) &&
-             data.createdAt is string &&
-             data.updatedAt is string;
+             data.cutoffBatchDate is string && data.cutoffBatchDate.size() > 0 && data.cutoffBatchDate.size() <= 20 &&
+             isValidOptionalString(data, 'creditAccountId', 0, 128) &&
+             isValidOptionalString(data, 'bankSenderName', 0, 140) &&
+             isValidOptionalString(data, 'adjustmentNote', 0, 300) &&
+             isValidOptionalString(data, 'adjustedAt', 0, 40) &&
+             data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40 &&
+             data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
     }
 
     function isValidCreditAccount(data, accountId) {
-      return data.keys().hasAll(['id', 'restaurantName', 'contactPhone', 'normalizedPhone', 'creditLimit', 'currentBalance', 'active', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasOnly([
+               'id', 'restaurantName', 'contactPhone', 'normalizedPhone',
+               'creditLimit', 'currentBalance', 'active', 'notes',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasAll([
+               'id', 'restaurantName', 'contactPhone', 'normalizedPhone',
+               'creditLimit', 'currentBalance', 'active', 'createdAt', 'updatedAt'
+             ]) &&
              data.id == accountId &&
              data.restaurantName is string && data.restaurantName.size() >= 2 && data.restaurantName.size() <= 140 &&
              data.contactPhone is string && data.contactPhone.size() >= 8 && data.contactPhone.size() <= 30 &&
@@ -93,21 +275,34 @@ service cloud.firestore {
              data.creditLimit is number && data.creditLimit >= 0 &&
              data.currentBalance is number && data.currentBalance >= 0 &&
              data.active is bool &&
-             data.createdAt is string &&
-             data.updatedAt is string;
+             isValidOptionalString(data, 'notes', 0, 500) &&
+             data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40 &&
+             data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
     }
 
     function isValidLedgerEntry(data, entryId, accountId) {
-      return data.keys().hasAll(['id', 'accountId', 'type', 'amount', 'balanceAfter', 'createdAt']) &&
+      return data.keys().hasOnly([
+               'id', 'accountId', 'type', 'amount', 'balanceAfter',
+               'orderId', 'note', 'createdAt'
+             ]) &&
+             data.keys().hasAll([
+               'id', 'accountId', 'type', 'amount', 'balanceAfter', 'createdAt'
+             ]) &&
              data.id == entryId &&
              data.accountId == accountId &&
              data.type in ['charge', 'payment'] &&
              data.amount is number && data.amount > 0 &&
              data.balanceAfter is number && data.balanceAfter >= 0 &&
-             data.createdAt is string;
+             isValidOptionalString(data, 'orderId', 0, 128) &&
+             isValidOptionalString(data, 'note', 0, 300) &&
+             data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40;
     }
 
-    // 1. Single-Store Configuration (/config/store) — Public read, Admin-only write
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Single-Store Configuration (/config/store) — Public get only, Admin-only write
     match /config/{configId} {
       allow get: if configId == 'store';
       allow list: if false;
@@ -115,22 +310,26 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 2. Wholesale Product Catalog — Public read, Admin-only write
+    // 2. Wholesale Product Catalog — Public read, Admin-only write (costPrice strictly forbidden)
     match /products/{productId} {
       allow get, list: if true;
       allow create, update: if isAdmin() && isValidId(productId) && isValidWholesaleProduct(request.resource.data, productId);
       allow delete: if isAdmin() && isValidId(productId);
     }
 
-    // 3. Restaurant Procurement Orders
-    //    - Strictly admin-only reads, updates (including 5 AM short-ship item adjustments), and no deletes
-    //    - Validated new order creation for non-tampered initial state
+    // 3. Confidential Product Secrets (costPrice) — Strictly Admin-only
+    match /productSecrets/{productId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(productId) && isValidProductSecret(request.resource.data, productId);
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // 4. Restaurant Procurement Orders
+    //    - Creation disabled for clients (server-side Admin SDK only after authoritative validation)
+    //    - Strictly admin-only reads and restricted updates (including 5 AM short-ship item adjustments)
     match /orders/{orderId} {
       allow get, list: if isAdmin();
-      allow create: if isValidId(orderId) &&
-                    isValidOrderSchema(request.resource.data, orderId) &&
-                    request.resource.data.status == 'new' &&
-                    request.resource.data.paymentStatus in ['unpaid', 'on_tab'];
+      allow create: if false;
       allow update: if isAdmin() &&
                     isValidId(orderId) &&
                     isValidOrderSchema(request.resource.data, orderId) &&
@@ -142,23 +341,40 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 4. Approved Monthly-Tab Credit Accounts & Ledger — Strictly Admin-only
+    // 5. Approved Monthly-Tab Credit Accounts & Ledger — Strictly Admin-only
     match /creditAccounts/{accountId} {
       allow get, list: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(accountId) && isValidCreditAccount(request.resource.data, accountId);
+      allow create: if isAdmin() && isValidId(accountId) && isValidCreditAccount(request.resource.data, accountId);
+      allow update: if isAdmin() &&
+                    isValidId(accountId) &&
+                    isValidCreditAccount(request.resource.data, accountId) &&
+                    areImmutableFieldsUnchanged(['id', 'createdAt']);
       allow delete: if false;
 
       match /ledger/{entryId} {
         allow get, list: if isAdmin();
-        allow create: if isAdmin() && isValidId(entryId) && isValidLedgerEntry(request.resource.data, entryId, accountId);
+        allow create: if isAdmin() &&
+                      isValidId(accountId) &&
+                      isValidId(entryId) &&
+                      exists(/databases/$(database)/documents/creditAccounts/$(accountId)) &&
+                      isValidLedgerEntry(request.resource.data, entryId, accountId);
         allow update, delete: if false;
       }
     }
 
-    // 5. Authorized Admin Registry — Read-only self check
+    // 6. Authorized Admin Registry — Read-only self check
     match /admins/{uid} {
       allow get: if isSignedIn() && request.auth.uid == uid;
       allow list, write: if false;
+    }
+
+    // 7. Server-Only Collections (Admin SDK only)
+    match /adminMeta/{docId} {
+      allow read, write: if false;
+    }
+
+    match /media/{mediaId} {
+      allow read, write: if false;
     }
   }
 }

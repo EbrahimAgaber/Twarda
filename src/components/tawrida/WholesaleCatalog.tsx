@@ -107,7 +107,8 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
         <div className="relative">
           <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
           <input
-            type="search"
+            type="text"
+            inputMode="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={

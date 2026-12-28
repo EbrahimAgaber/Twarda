@@ -60,6 +60,7 @@ export interface StoreConfig {
 export interface WholesaleProduct {
   id: string;
   sku: string;
+  barcode?: string;
   nameAr: string;
   nameEn: string;
   category: ProductCategory;

@@ -3,10 +3,11 @@ node_modules/
 
 # Production build
 dist/
+dist-server/
 dev-dist/
 
 # Local runtime database & uploaded product photos
-data/
+/data/
 public/uploads/
 
 # Environment secrets

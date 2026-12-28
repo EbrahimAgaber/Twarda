@@ -2,10 +2,26 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { handleTawridaApiRequest } from './src/server/tawridaServer';
+import {
+  handleTawridaApiRequest,
+  verifyAdminBearerToken,
+} from './src/server/tawridaServer';
+import {
+  getAdminFirestore,
+  getMediaFromCloud,
+  saveMediaToCloud,
+} from './src/server/firestorePersistence';
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
+
+const ALLOWED_IMAGE_MIME: Record<string, { ext: string; mime: string }> = {
+  webp: { ext: 'webp', mime: 'image/webp' },
+  png: { ext: 'png', mime: 'image/png' },
+  jpeg: { ext: 'jpg', mime: 'image/jpeg' },
+  jpg: { ext: 'jpg', mime: 'image/jpeg' },
+  gif: { ext: 'gif', mime: 'image/gif' },
+};
 
 export function ensureStorageDirectories(): void {
   try {
@@ -20,7 +36,7 @@ export function ensureStorageDirectories(): void {
   }
 }
 
-function readRequestBody(req: IncomingMessage, maxBytes = 15 * 1024 * 1024): Promise<string> {
+function readRequestBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
@@ -46,44 +62,50 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
   res.end(JSON.stringify(data));
 }
 
-function persistBase64ImageToDisk(dataUrl: string, prefix = 'prod'): string {
+async function persistUploadedImage(dataUrl: string, prefix = 'prod'): Promise<string | null> {
   if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
-    return dataUrl;
+    return null;
   }
 
-  ensureStorageDirectories();
-
+  // Strictly disallow SVG to prevent Stored XSS
   const match = dataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
-  if (!match) {
-    return dataUrl;
-  }
+  if (!match) return null;
 
-  const rawMimeSubtype = match[1].toLowerCase();
+  const rawSubtype = match[1].toLowerCase();
+  const allowed = ALLOWED_IMAGE_MIME[rawSubtype];
+  if (!allowed) return null;
+
   const base64Payload = match[2];
   const buffer = Buffer.from(base64Payload, 'base64');
-
-  let ext = 'webp';
-  if (rawMimeSubtype.includes('png')) ext = 'png';
-  else if (rawMimeSubtype.includes('jpeg') || rawMimeSubtype.includes('jpg')) ext = 'jpg';
-  else if (rawMimeSubtype.includes('gif')) ext = 'gif';
-  else if (rawMimeSubtype.includes('svg')) ext = 'svg';
-  else if (rawMimeSubtype.includes('webp')) ext = 'webp';
+  // Limit individual uploaded image to 700 KB (well under Firestore 1 MiB doc limit)
+  if (buffer.length === 0 || buffer.length > 700 * 1024) {
+    return null;
+  }
 
   const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
   const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '') || 'img';
-  const filename = `${safePrefix}_${hash}.${ext}`;
-  const fullPath = path.join(UPLOADS_DIR, filename);
+  const mediaId = `${safePrefix}_${hash}`;
 
+  // On Cloud Run with Firestore active, store in /media/{id} so uploads survive container restarts
+  if (getAdminFirestore()) {
+    const saved = await saveMediaToCloud(mediaId, allowed.mime, base64Payload);
+    if (saved) {
+      return `/api/media/${mediaId}`;
+    }
+  }
+
+  ensureStorageDirectories();
+  const filename = `${mediaId}.${allowed.ext}`;
+  const fullPath = path.join(UPLOADS_DIR, filename);
   if (!fs.existsSync(fullPath)) {
     fs.writeFileSync(fullPath, buffer);
   }
-
   return `/uploads/${filename}`;
 }
 
 /**
- * Standalone Tawrida HTTP middleware for Vite dev/preview server.
- * Handles /api/tawrida/*, /api/upload/image, and static /uploads/* product images.
+ * Standalone Tawrida HTTP middleware for Vite dev/preview server & Cloud Run production server.
+ * Handles /api/tawrida/*, /api/upload/image (admin-only), /api/media/*, and /uploads/*.
  */
 export async function handleLocalStoreApiRequest(
   req: IncomingMessage,
@@ -96,13 +118,41 @@ export async function handleLocalStoreApiRequest(
   const parsedUrl = new URL(req.url || '/', 'http://localhost');
   const pathname = parsedUrl.pathname;
 
-  // Serve uploaded product images statically from /public/uploads/*
+  // Serve Firestore-persisted uploaded product images from /api/media/:id
+  if (pathname.startsWith('/api/media/') && (req.method === 'GET' || req.method === 'HEAD')) {
+    const mediaId = pathname.slice('/api/media/'.length).replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!mediaId) {
+      res.writeHead(404);
+      res.end('Not Found');
+      return true;
+    }
+    const media = await getMediaFromCloud(mediaId).catch(() => null);
+    if (!media) {
+      res.writeHead(404);
+      res.end('Not Found');
+      return true;
+    }
+    res.writeHead(200, {
+      'Content-Type': media.mimeType,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+    } else {
+      res.end(media.buffer);
+    }
+    return true;
+  }
+
+  // Serve locally uploaded product images statically from /public/uploads/* (never SVG)
   if (pathname.startsWith('/uploads/') && (req.method === 'GET' || req.method === 'HEAD')) {
     ensureStorageDirectories();
     const relPath = pathname.replace(/^\/uploads\/+/, '').replace(/\.\./g, '');
     const filePath = path.resolve(UPLOADS_DIR, relPath);
+    const uploadsBoundary = UPLOADS_DIR.endsWith(path.sep) ? UPLOADS_DIR : `${UPLOADS_DIR}${path.sep}`;
     if (
-      filePath.startsWith(UPLOADS_DIR) &&
+      filePath.startsWith(uploadsBoundary) &&
       fs.existsSync(filePath) &&
       fs.statSync(filePath).isFile()
     ) {
@@ -113,19 +163,33 @@ export async function handleLocalStoreApiRequest(
         '.jpg': 'image/jpeg',
         '.jpeg': 'image/jpeg',
         '.gif': 'image/gif',
-        '.svg': 'image/svg+xml',
       };
+      const mime = mimeMap[ext];
+      if (!mime) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return true;
+      }
       res.writeHead(200, {
-        'Content-Type': mimeMap[ext] || 'application/octet-stream',
+        'Content-Type': mime,
         'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
       });
-      fs.createReadStream(filePath).pipe(res);
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        fs.createReadStream(filePath).pipe(res);
+      }
       return true;
     }
   }
 
-  // Handle compressed product photo uploads from Owner Admin Catalog Manager
+  // Handle compressed product photo uploads from Owner Admin Catalog Manager (Admin-only)
   if (pathname === '/api/upload/image' && req.method === 'POST') {
+    if (!verifyAdminBearerToken(req)) {
+      sendJson(res, 401, { success: false, error: 'غير مصرح — يرجى تسجيل الدخول كمدير لرفع الصور.' });
+      return true;
+    }
     try {
       const rawBody = await readRequestBody(req);
       const parsed = JSON.parse(rawBody || '{}');
@@ -141,18 +205,23 @@ export async function handleLocalStoreApiRequest(
         ? imageData
         : `data:image/webp;base64,${imageData}`;
 
-      const assetUrl = persistBase64ImageToDisk(normalizedDataUrl, prefix);
+      const assetUrl = await persistUploadedImage(normalizedDataUrl, prefix);
+      if (!assetUrl) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'صيغة الصورة غير مدعومة أو حجمها كبير جداً (الحد الأقصى 700 كيلوبايت، الصيغ: WebP/PNG/JPG).',
+        });
+        return true;
+      }
+
       sendJson(res, 200, {
         success: true,
         url: assetUrl,
         imageUrl: assetUrl,
       });
       return true;
-    } catch (err) {
-      sendJson(res, 400, {
-        success: false,
-        error: err instanceof Error ? err.message : 'تعذر حفظ الصورة على الخادم.',
-      });
+    } catch {
+      sendJson(res, 400, { success: false, error: 'تعذر حفظ الصورة.' });
       return true;
     }
   }

@@ -41,11 +41,13 @@ function toTLV(tag: number, value: string | Uint8Array): Uint8Array {
     valueBytes = value;
   }
 
-  const length = valueBytes.length;
+  // ZATCA TLV uses a 1-byte length field (max 255 bytes)
+  const clamped = valueBytes.length > 255 ? valueBytes.slice(0, 255) : valueBytes;
+  const length = clamped.length;
   const tlv = new Uint8Array(2 + length);
   tlv[0] = tag;
   tlv[1] = length;
-  tlv.set(valueBytes, 2);
+  tlv.set(clamped, 2);
 
   return tlv;
 }
@@ -125,9 +127,12 @@ export function decodeZatcaTLVBase64(base64Str: string): Record<number, string> 
   const fields: Record<number, string> = {};
   let i = 0;
 
-  while (i < binary.length) {
+  while (i + 2 <= binary.length) {
     const tag = binary[i];
     const len = binary[i + 1];
+    if (i + 2 + len > binary.length) {
+      break;
+    }
     const valBytes = binary.slice(i + 2, i + 2 + len);
     fields[tag] = decoder.decode(valBytes);
     i += 2 + len;

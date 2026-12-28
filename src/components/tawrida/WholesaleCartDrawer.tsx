@@ -127,7 +127,27 @@ export const WholesaleCartDrawer: React.FC<WholesaleCartDrawerProps> = ({
           ) : (
             cart.map((entry) => {
               const product = productMap.get(entry.productId);
-              if (!product) return null;
+              if (!product) {
+                return (
+                  <div
+                    key={entry.productId}
+                    className="p-3 rounded-xl border border-amber-200 bg-amber-50 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="font-bold text-amber-900">
+                      {lang === 'ar'
+                        ? 'صنف غير متوفر حالياً في الكتالوج'
+                        : 'Item no longer available in catalog'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onChangeQty(entry.productId, 0)}
+                      className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-rose-700 font-bold cursor-pointer shrink-0"
+                    >
+                      {lang === 'ar' ? 'إزالة' : 'Remove'}
+                    </button>
+                  </div>
+                );
+              }
               const unitLabel = lang === 'ar' ? product.unitLabelAr : product.unitLabelEn;
               const title = lang === 'ar' ? product.nameAr : product.nameEn;
               const basePrice = getEffectivePrice(product, 1);
@@ -193,9 +213,23 @@ export const WholesaleCartDrawer: React.FC<WholesaleCartDrawerProps> = ({
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-                        <span className="w-9 text-center text-sm font-extrabold text-[#0F2942] tabular-nums">
-                          {entry.quantity}
-                        </span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          max={product.stockQuantity}
+                          value={entry.quantity}
+                          onChange={(e) => {
+                            const parsed = parseInt(e.target.value, 10);
+                            if (!Number.isFinite(parsed) || parsed <= 0) {
+                              onChangeQty(entry.productId, 0);
+                            } else {
+                              onChangeQty(entry.productId, Math.min(product.stockQuantity, parsed));
+                            }
+                          }}
+                          aria-label={lang === 'ar' ? 'الكمية' : 'Quantity'}
+                          className="w-12 text-center text-sm font-extrabold text-[#0F2942] tabular-nums bg-transparent focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#059669] rounded"
+                        />
                         <button
                           type="button"
                           onClick={() =>

@@ -430,23 +430,31 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
 
               {paymentMethod === 'bank_transfer' && (
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <p className="font-bold text-[#0F2942]">{config.bankName}</p>
-                      <p className="text-slate-600">{config.bankAccountHolder}</p>
-                      <p className="font-latin font-bold text-[#0F172A] mt-1 tabular-nums" dir="ltr">
-                        {config.bankIban}
-                      </p>
+                  {config.bankIban?.trim() ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        {config.bankName && <p className="font-bold text-[#0F2942]">{config.bankName}</p>}
+                        {config.bankAccountHolder && <p className="text-slate-600">{config.bankAccountHolder}</p>}
+                        <p className="font-latin font-bold text-[#0F172A] mt-1 tabular-nums" dir="ltr">
+                          {config.bankIban}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCopyIban}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white border border-slate-300 font-bold text-[#0F2942] hover:bg-slate-100 cursor-pointer shrink-0"
+                      >
+                        {copiedIban ? <Check className="w-3.5 h-3.5 text-[#059669]" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedIban ? (lang === 'ar' ? 'تم النسخ' : 'Copied') : (lang === 'ar' ? 'نسخ الآيبان' : 'Copy IBAN')}</span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleCopyIban}
-                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white border border-slate-300 font-bold text-[#0F2942] hover:bg-slate-100 cursor-pointer shrink-0"
-                    >
-                      {copiedIban ? <Check className="w-3.5 h-3.5 text-[#059669]" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedIban ? (lang === 'ar' ? 'تم النسخ' : 'Copied') : (lang === 'ar' ? 'نسخ الآيبان' : 'Copy IBAN')}</span>
-                    </button>
-                  </div>
+                  ) : (
+                    <p className="text-slate-600 font-semibold">
+                      {lang === 'ar'
+                        ? 'سيتم إرسال تفاصيل التحويل البنكي عبر الواتساب فور تأكيد الطلب.'
+                        : 'Bank transfer details will be shared via WhatsApp upon order confirmation.'}
+                    </p>
+                  )}
                   <input
                     type="text"
                     value={bankSenderName}
@@ -472,7 +480,7 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
                   name="paymentMethod"
                   value="monthly_tab"
                   disabled={!canUseMonthlyTab}
-                  checked={paymentMethod === 'monthly_tab'}
+                  checked={paymentMethod === 'monthly_tab' && canUseMonthlyTab}
                   onChange={() => setPaymentMethod('monthly_tab')}
                   className="mt-1 accent-[#059669]"
                 />
@@ -527,9 +535,15 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
             </div>
           </div>
 
+          {!config.isAcceptingOrders && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
+              {lang === 'ar' ? config.closedMessageAr : config.closedMessageEn}
+            </div>
+          )}
+
           <button
             type="submit"
-            disabled={submitting || !calc.valid}
+            disabled={submitting || !calc.valid || !config.isAcceptingOrders}
             className="w-full py-3.5 px-5 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 transition-colors cursor-pointer min-h-[48px]"
             data-testid="submit-order-btn"
           >

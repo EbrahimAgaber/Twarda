@@ -36,6 +36,7 @@ import {
   getCategoryLabel,
   getEffectivePrice,
   indexWholesaleProducts,
+  normalizeArabicText,
   paginateItems,
   parseBulkTiersString,
   sanitizeBulkTiers,
@@ -127,14 +128,13 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
   const indexed = useMemo(() => indexWholesaleProducts(products), [products]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = normalizeArabicText(search);
     return indexed.filter((p) => {
       if (category !== 'all' && p.category !== category) return false;
       if (!q) return true;
       return (
         p._searchIndex.includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        p.nameAr.includes(search.trim())
+        p.sku.toLowerCase().includes(q)
       );
     });
   }, [indexed, search, category]);
@@ -217,9 +217,15 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
   const handleToggleFlag = async (product: WholesaleProduct, field: 'active' | 'inStock') => {
     setSavingId(product.id);
     try {
+      const nextVal = !product[field];
+      const nextStock =
+        field === 'inStock' && nextVal && product.stockQuantity <= 0
+          ? Math.max(1, product.moq || 1)
+          : product.stockQuantity;
       await onSaveProduct({
         ...product,
-        [field]: !product[field],
+        [field]: nextVal,
+        stockQuantity: nextStock,
         updatedAt: new Date().toISOString(),
       });
     } finally {
@@ -281,13 +287,17 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
         const cat = /^[a-zA-Z0-9_\-]+$/.test(rawCat) ? rawCat : slugifyCategoryId(rawCat);
         const rawUnit = (cells[col('unit')] || 'carton').trim() as WholesaleUnit;
         const unit: WholesaleUnit = rawUnit in WHOLESALE_UNITS ? rawUnit : 'carton';
-        const price = Math.max(0.5, Number(cells[col('price')]) || 10);
+        const rawPriceStr = (cells[col('price')] ?? '').trim();
+        const rawPriceNum = rawPriceStr === '' ? NaN : Number(rawPriceStr);
+        const price = Number.isFinite(rawPriceNum) && rawPriceNum >= 0 ? rawPriceNum : 10;
         const rawSale = Number(cells[col('sale_price')]);
         const salePrice = Number.isFinite(rawSale) && rawSale > 0 && rawSale < price ? rawSale : undefined;
         const rawCost = Number(cells[col('cost_price')]);
         const costPrice = Number.isFinite(rawCost) && rawCost >= 0 && cells[col('cost_price')] ? rawCost : undefined;
         const bulkTiers = parseBulkTiersString(cells[col('bulk_tiers')]);
-        const stockQuantity = Math.max(0, Math.floor(Number(cells[col('stock')]) || 50));
+        const rawStockStr = (cells[col('stock')] ?? '').trim();
+        const rawStockNum = rawStockStr === '' ? NaN : Number(rawStockStr);
+        const stockQuantity = Number.isFinite(rawStockNum) ? Math.max(0, Math.floor(rawStockNum)) : 50;
         const moq = Math.max(1, Math.floor(Number(cells[col('moq')]) || 1));
         const safeId = `prod_${sku.toLowerCase().replace(/[^a-z0-9_-]/g, '') || `${Date.now()}_${i}`}`;
 

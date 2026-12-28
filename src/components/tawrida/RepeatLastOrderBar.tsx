@@ -15,7 +15,7 @@ interface RepeatLastOrderBarProps {
   lang: Lang;
   lastOrder: RepeatableOrderSummary | null;
   savedPhone: string;
-  onRepeatOrder: (order: RepeatableOrderSummary) => void;
+  onRepeatOrder: (order: RepeatableOrderSummary) => number;
   onLookupByPhone: (phone: string) => Promise<RepeatableOrderSummary | null>;
 }
 
@@ -33,9 +33,18 @@ export const RepeatLastOrderBar: React.FC<RepeatLastOrderBarProps> = ({
 
   const handleRepeat = () => {
     if (!lastOrder) return;
-    onRepeatOrder(lastOrder);
-    setRepeatedFeedback(true);
-    window.setTimeout(() => setRepeatedFeedback(false), 2500);
+    setLookupError('');
+    const addedCount = onRepeatOrder(lastOrder);
+    if (addedCount > 0) {
+      setRepeatedFeedback(true);
+      window.setTimeout(() => setRepeatedFeedback(false), 2500);
+    } else {
+      setLookupError(
+        lang === 'ar'
+          ? 'أصناف هذا الطلب غير متوفرة حالياً في المخزون.'
+          : 'Items from this order are currently out of stock.'
+      );
+    }
   };
 
   const handlePhoneLookup = async (e: React.FormEvent) => {

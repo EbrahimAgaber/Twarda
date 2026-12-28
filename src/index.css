@@ -43,6 +43,7 @@
 }
 
 /* High-performance repeating product card rendering (low-end Android optimization) */
+.tawrida-card,
 .tawrida-card-opt {
   content-visibility: auto;
   contain-intrinsic-size: 280px 320px;
@@ -90,6 +91,17 @@
 
   .no-print {
     display: none !important;
+  }
+
+  .tawrida-print-shell {
+    position: static !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
   }
 
   .tawrida-printable {
