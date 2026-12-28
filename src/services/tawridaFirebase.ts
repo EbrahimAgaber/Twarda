@@ -1,0 +1,461 @@
+import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut as fbSignOut,
+  onAuthStateChanged,
+  User as FirebaseUser,
+  Auth,
+} from 'firebase/auth';
+import {
+  getFirestore,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  collection,
+  query,
+  where,
+  orderBy,
+  limit,
+  onSnapshot,
+  writeBatch,
+  Unsubscribe,
+  Firestore,
+} from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  B2BOrder,
+  CreditAccount,
+  CreditLedgerEntry,
+  StoreConfig,
+  WholesaleProduct,
+} from '../types/tawrida';
+
+export const OWNER_ADMIN_EMAIL = 'gaberibra48@gmail.com';
+
+const app: FirebaseApp = getApps().length
+  ? getApps()[0]
+  : initializeApp(firebaseConfig);
+
+export const db: Firestore = getFirestore(
+  app,
+  firebaseConfig.firestoreDatabaseId
+);
+export const auth: Auth = getAuth(app);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+void testConnection();
+
+export function isVerifiedOwnerAdmin(user: FirebaseUser | null): boolean {
+  if (!user || !user.email) return false;
+  return (
+    user.email.toLowerCase() === OWNER_ADMIN_EMAIL.toLowerCase() &&
+    user.emailVerified === true
+  );
+}
+
+export function subscribeToAuth(
+  callback: (user: FirebaseUser | null) => void
+): () => void {
+  return onAuthStateChanged(auth, callback);
+}
+
+export async function signInAdminWithGoogle(): Promise<{
+  user: FirebaseUser;
+  idToken: string;
+}> {
+  const result = await signInWithPopup(auth, googleProvider);
+  const idToken = await result.user.getIdToken();
+  return { user: result.user, idToken };
+}
+
+export async function signOutAdmin(): Promise<void> {
+  try {
+    await fbSignOut(auth);
+  } catch (err) {
+    console.warn('Sign out notice:', err);
+  }
+}
+
+/**
+ * Strips undefined keys so Firestore strict schema rules never reject optional fields.
+ */
+function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      cleaned[k] = v;
+    }
+  }
+  return cleaned as T;
+}
+
+// =========================================================================
+// REAL-TIME FIRESTORE LISTENERS (Quick E-Commerce onSnapshot Pattern)
+// =========================================================================
+
+export function subscribePublicStoreConfig(
+  onUpdate: (config: StoreConfig | null) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'config', 'store'),
+    (snap) => {
+      onUpdate(snap.exists() ? (snap.data() as StoreConfig) : null);
+    },
+    (err) => {
+      console.warn('Firestore config listener notice:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribePublicProducts(
+  onUpdate: (products: WholesaleProduct[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'products'),
+    where('active', '==', true),
+    limit(500)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as WholesaleProduct);
+      list.sort((a, b) => (a.sku || '').localeCompare(b.sku || ''));
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('Firestore public products listener notice:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeAdminProducts(
+  onUpdate: (products: WholesaleProduct[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  if (!isVerifiedOwnerAdmin(auth.currentUser)) {
+    return () => {};
+  }
+  const q = query(collection(db, 'products'), limit(500));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as WholesaleProduct);
+      list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('Firestore admin products listener notice:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeAdminOrders(
+  onUpdate: (orders: B2BOrder[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  if (!isVerifiedOwnerAdmin(auth.currentUser)) {
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'orders'),
+    orderBy('createdAt', 'desc'),
+    limit(250)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as B2BOrder);
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('Firestore admin orders listener notice:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeAdminCreditAccounts(
+  onUpdate: (accounts: CreditAccount[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  if (!isVerifiedOwnerAdmin(auth.currentUser)) {
+    return () => {};
+  }
+  const q = query(collection(db, 'creditAccounts'), limit(200));
+  return onSnapshot(
+    q,
+    async (snap) => {
+      const accounts: CreditAccount[] = [];
+      for (const docSnap of snap.docs) {
+        const base = docSnap.data() as CreditAccount;
+        try {
+          const ledgerQ = query(
+            collection(db, 'creditAccounts', base.id, 'ledger'),
+            orderBy('createdAt', 'desc'),
+            limit(50)
+          );
+          const ledgerSnap = await getDocs(ledgerQ);
+          accounts.push({
+            ...base,
+            ledger: ledgerSnap.docs.map((l) => l.data() as CreditLedgerEntry),
+          });
+        } catch {
+          accounts.push({ ...base, ledger: [] });
+        }
+      }
+      onUpdate(accounts);
+    },
+    (err) => {
+      console.warn('Firestore creditAccounts listener notice:', err);
+      onError?.(err);
+    }
+  );
+}
+
+// =========================================================================
+// ONE-SHOT READS & WRITES
+// =========================================================================
+
+export async function fetchPublicStoreFromFirestore(): Promise<{
+  config: StoreConfig | null;
+  products: WholesaleProduct[];
+}> {
+  let config: StoreConfig | null = null;
+  const products: WholesaleProduct[] = [];
+
+  try {
+    const cfgSnap = await getDoc(doc(db, 'config', 'store'));
+    if (cfgSnap.exists()) {
+      config = cfgSnap.data() as StoreConfig;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, 'config/store');
+  }
+
+  try {
+    const q = query(
+      collection(db, 'products'),
+      where('active', '==', true),
+      limit(500)
+    );
+    const snap = await getDocs(q);
+    snap.forEach((d) => products.push(d.data() as WholesaleProduct));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'products');
+  }
+
+  return { config, products };
+}
+
+export async function syncConfigToFirestore(config: StoreConfig): Promise<void> {
+  if (!isVerifiedOwnerAdmin(auth.currentUser)) return;
+  try {
+    await setDoc(doc(db, 'config', 'store'), stripUndefined(config as unknown as Record<string, unknown>));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'config/store');
+  }
+}
+
+export async function syncProductToFirestore(product: WholesaleProduct): Promise<void> {
+  if (!isVerifiedOwnerAdmin(auth.currentUser)) return;
+  try {
+    const payload = stripUndefined({
+      ...product,
+      imageUrl: (product.imageUrl || '').slice(0, 500),
+    } as unknown as Record<string, unknown>);
+    await setDoc(doc(db, 'products', product.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `products/${product.id}`);
+  }
+}
+
+/**
+ * Chunked batch write (400 docs/batch) just like Quick E-Commerce for fast bulk CSV imports.
+ */
+export async function bulkSyncProductsToFirestore(products: WholesaleProduct[]): Promise<void> {
+  if (!isVerifiedOwnerAdmin(auth.currentUser) || products.length === 0) return;
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < products.length; i += CHUNK_SIZE) {
+    const chunk = products.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const product of chunk) {
+      const payload = stripUndefined({
+        ...product,
+        imageUrl: (product.imageUrl || '').slice(0, 500),
+      } as unknown as Record<string, unknown>);
+      batch.set(doc(db, 'products', product.id), payload);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'products/bulk');
+    }
+  }
+}
+
+export async function deleteProductFromFirestore(productId: string): Promise<void> {
+  if (!isVerifiedOwnerAdmin(auth.currentUser)) return;
+  try {
+    await deleteDoc(doc(db, 'products', productId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
+  }
+}
+
+export async function syncOrderToFirestore(order: B2BOrder): Promise<void> {
+  try {
+    await setDoc(doc(db, 'orders', order.id), stripUndefined(order as unknown as Record<string, unknown>));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `orders/${order.id}`);
+  }
+}
+
+export async function updateOrderInFirestore(
+  orderId: string,
+  patch: Partial<
+    Pick<
+      B2BOrder,
+      | 'status'
+      | 'paymentStatus'
+      | 'deliveryNote'
+      | 'items'
+      | 'itemsSummary'
+      | 'subtotal'
+      | 'deliveryFee'
+      | 'vatAmount'
+      | 'grandTotal'
+      | 'adjustmentNote'
+      | 'adjustedAt'
+      | 'updatedAt'
+    >
+  >
+): Promise<void> {
+  if (!isVerifiedOwnerAdmin(auth.currentUser)) return;
+  try {
+    await updateDoc(
+      doc(db, 'orders', orderId),
+      stripUndefined(patch as unknown as Record<string, unknown>)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
+  }
+}
+
+export async function syncCreditAccountToFirestore(
+  account: CreditAccount,
+  newLedgerEntry?: CreditLedgerEntry
+): Promise<void> {
+  if (!isVerifiedOwnerAdmin(auth.currentUser)) return;
+  const { ledger: _omit, ...docPayload } = account;
+  try {
+    await setDoc(
+      doc(db, 'creditAccounts', account.id),
+      stripUndefined(docPayload as unknown as Record<string, unknown>)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `creditAccounts/${account.id}`);
+  }
+  if (newLedgerEntry) {
+    try {
+      await setDoc(
+        doc(db, 'creditAccounts', account.id, 'ledger', newLedgerEntry.id),
+        stripUndefined(newLedgerEntry as unknown as Record<string, unknown>)
+      );
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `creditAccounts/${account.id}/ledger/${newLedgerEntry.id}`
+      );
+    }
+  }
+}
+
+export async function fetchAdminOrdersFromFirestore(): Promise<B2BOrder[]> {
+  if (!isVerifiedOwnerAdmin(auth.currentUser)) return [];
+  try {
+    const q = query(
+      collection(db, 'orders'),
+      orderBy('createdAt', 'desc'),
+      limit(250)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as B2BOrder);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'orders');
+  }
+}

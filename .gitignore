@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Production build
+dist/
+dev-dist/
+
+# Local runtime database & uploaded product photos
+data/
+public/uploads/
+
+# Environment secrets
+.env
+.env.local
+.env.*.local
+
+# Editor & OS files
+.DS_Store
+*.log
+.playwright-cli/

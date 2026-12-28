@@ -1,0 +1,995 @@
+import {
+  B2BOrder,
+  B2BOrderItem,
+  BulkPriceTier,
+  CartEntry,
+  CatalogCategory,
+  CutoffStatus,
+  DEFAULT_CATEGORIES,
+  IndexedWholesaleProduct,
+  Lang,
+  MorningBatchItem,
+  ProductCategory,
+  StoreConfig,
+  WholesaleProduct,
+} from '../types/tawrida';
+import { calculateVatBreakdown } from './zatca';
+
+/**
+ * Converts Eastern Arabic-Indic (٠-٩) and Persian (۰-۹) digits to Western ASCII digits (0-9).
+ */
+export function normalizeArabicDigits(input: string): string {
+  return String(input || '')
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+/**
+ * Normalizes Arabic & English text for fast, diacritic-insensitive B2B catalog search.
+ */
+export function normalizeArabicText(input: string): string {
+  return normalizeArabicDigits(input)
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Returns default 3 categories merged with any owner-defined custom categories.
+ */
+export function getAllCategories(
+  config?: Pick<StoreConfig, 'customCategories'> | null
+): CatalogCategory[] {
+  const seen = new Set<string>();
+  const list: CatalogCategory[] = [];
+  for (const cat of DEFAULT_CATEGORIES) {
+    seen.add(cat.id);
+    list.push(cat);
+  }
+  const custom = Array.isArray(config?.customCategories) ? config!.customCategories : [];
+  for (const cat of custom) {
+    if (!cat?.id || seen.has(cat.id)) continue;
+    seen.add(cat.id);
+    list.push({
+      id: cat.id,
+      ar: (cat.ar || cat.en || cat.id).trim(),
+      en: (cat.en || cat.ar || cat.id).trim(),
+      phaseAr: cat.phaseAr,
+      phaseEn: cat.phaseEn,
+    });
+  }
+  return list;
+}
+
+export function getCategoryLabel(
+  categoryId: string,
+  config?: Pick<StoreConfig, 'customCategories'> | null,
+  lang: Lang = 'ar'
+): string {
+  const found = getAllCategories(config).find((c) => c.id === categoryId);
+  if (found) return lang === 'ar' ? found.ar : found.en;
+  return categoryId;
+}
+
+export function slugifyCategoryId(raw: string): string {
+  const cleaned = (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_\-\s]/g, '')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 48);
+  return cleaned || `cat_${Date.now().toString(36)}`;
+}
+
+/**
+ * Normalizes and validates bulk pricing tiers sorted ascending by minQty.
+ */
+export function sanitizeBulkTiers(raw?: BulkPriceTier[]): BulkPriceTier[] {
+  if (!Array.isArray(raw)) return [];
+  const byQty = new Map<number, number>();
+  for (const t of raw) {
+    const minQty = Math.floor(Number(t?.minQty));
+    const unitPrice = Math.round(Number(t?.unitPrice) * 100) / 100;
+    if (Number.isFinite(minQty) && minQty >= 2 && Number.isFinite(unitPrice) && unitPrice > 0) {
+      byQty.set(minQty, unitPrice);
+    }
+  }
+  return Array.from(byQty.entries())
+    .map(([minQty, unitPrice]) => ({ minQty, unitPrice }))
+    .sort((a, b) => a.minQty - b.minQty)
+    .slice(0, 10);
+}
+
+export function parseBulkTiersString(raw?: string): BulkPriceTier[] {
+  if (!raw || !raw.trim()) return [];
+  const parts = raw.split(/[|;]/).map((s) => s.trim()).filter(Boolean);
+  const parsed: BulkPriceTier[] = [];
+  for (const part of parts) {
+    const [qStr, pStr] = part.split(':').map((s) => s.trim());
+    const minQty = Number(qStr);
+    const unitPrice = Number(pStr);
+    if (Number.isFinite(minQty) && minQty >= 2 && Number.isFinite(unitPrice) && unitPrice > 0) {
+      parsed.push({ minQty, unitPrice });
+    }
+  }
+  return sanitizeBulkTiers(parsed);
+}
+
+export function formatBulkTiersString(tiers?: BulkPriceTier[]): string {
+  return sanitizeBulkTiers(tiers)
+    .map((t) => `${t.minQty}:${t.unitPrice}`)
+    .join('|');
+}
+
+/**
+ * Normalizes a Saudi phone number into canonical 9665XXXXXXXX format for matching
+ * Repeat Last Order and Monthly Tab credit eligibility across devices.
+ */
+export function normalizePhoneKey(raw: string): string {
+  const digits = normalizeArabicDigits(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00966')) return digits.slice(2);
+  if (digits.startsWith('966')) return digits;
+  if (digits.startsWith('05') && digits.length === 10) return `966${digits.slice(1)}`;
+  if (digits.startsWith('5') && digits.length === 9) return `966${digits}`;
+  return digits;
+}
+
+/**
+ * Validates that a phone number looks like a usable Saudi mobile or landline number.
+ */
+export function isValidSaudiPhone(raw: string): boolean {
+  const key = normalizePhoneKey(raw);
+  return key.length >= 9 && key.length <= 15;
+}
+
+/**
+ * Computes base effective unit price (respecting valid salePrice).
+ */
+export function getEffectivePrice(
+  product: Pick<WholesaleProduct, 'price' | 'salePrice' | 'bulkTiers'>,
+  quantity: number = 1
+): number {
+  let best =
+    typeof product.salePrice === 'number' &&
+    product.salePrice > 0 &&
+    product.salePrice < product.price
+      ? product.salePrice
+      : product.price;
+
+  if (quantity >= 2 && Array.isArray(product.bulkTiers) && product.bulkTiers.length > 0) {
+    for (const tier of sanitizeBulkTiers(product.bulkTiers)) {
+      if (quantity >= tier.minQty && tier.unitPrice < best) {
+        best = tier.unitPrice;
+      }
+    }
+  }
+  return Math.round(best * 100) / 100;
+}
+
+/**
+ * Computes per-unit profit and profit margin percentage from sell price & purchase cost.
+ */
+export function calculateProfitMargin(
+  sellPrice: number,
+  costPrice?: number
+): { profit: number; marginPct: number } | null {
+  if (
+    typeof costPrice !== 'number' ||
+    !Number.isFinite(costPrice) ||
+    costPrice <= 0 ||
+    !Number.isFinite(sellPrice) ||
+    sellPrice <= 0
+  ) {
+    return null;
+  }
+  const profit = Math.round((sellPrice - costPrice) * 100) / 100;
+  const marginPct = Math.round((profit / sellPrice) * 1000) / 10;
+  return { profit, marginPct };
+}
+
+/**
+ * Precomputes a single lowercase diacritic-normalized search index string per product
+ * so typing in search on low-end Android phones runs in <1ms without re-normalizing on every keystroke.
+ */
+export function buildSearchIndex(product: WholesaleProduct): string {
+  const parts = [
+    product.sku,
+    product.nameAr,
+    product.nameEn,
+    product.subCategory || '',
+    product.category,
+    product.unitLabelAr,
+    product.unitLabelEn,
+    product.packSpecsAr,
+    product.packSpecsEn,
+  ];
+  return normalizeArabicText(parts.join(' '));
+}
+
+export function indexWholesaleProducts(products: WholesaleProduct[]): IndexedWholesaleProduct[] {
+  return products.map((product) => ({
+    ...product,
+    _searchIndex: buildSearchIndex(product),
+  }));
+}
+
+/**
+ * Fast token-based filter using the precomputed search index.
+ */
+export function filterIndexedProducts(
+  products: IndexedWholesaleProduct[],
+  query: string,
+  category: ProductCategory | 'all'
+): IndexedWholesaleProduct[] {
+  const normalizedQuery = normalizeArabicText(query || '');
+  const tokens = normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : [];
+
+  return products.filter((p) => {
+    if (!p.active) return false;
+    if (category !== 'all' && p.category !== category) return false;
+    if (tokens.length === 0) return true;
+    return tokens.every((t) => p._searchIndex.includes(t));
+  });
+}
+
+/**
+ * Strict bounded pagination (36 items per page default) to keep DOM tiny on older Android devices.
+ */
+export function paginateItems<T>(
+  items: T[],
+  page: number,
+  pageSize: number = 36
+): {
+  pageItems: T[];
+  currentPage: number;
+  totalPages: number;
+  totalItems: number;
+  startIndex: number;
+  endIndex: number;
+} {
+  const safeSize = Math.max(1, Math.min(40, Math.floor(pageSize)));
+  const totalItems = items.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / safeSize));
+  const currentPage = Math.max(1, Math.min(totalPages, Math.floor(page) || 1));
+  const startIndex = (currentPage - 1) * safeSize;
+  const endIndex = Math.min(totalItems, startIndex + safeSize);
+  return {
+    pageItems: items.slice(startIndex, endIndex),
+    currentPage,
+    totalPages,
+    totalItems,
+    startIndex,
+    endIndex,
+  };
+}
+
+/**
+ * Formats 24-hour "HH:mm" into clean Arabic and English 12-hour strings.
+ */
+export function formatTime12h(hhmm: string): { ar: string; en: string } {
+  const match = /^(\d{1,2}):(\d{2})$/.exec((hhmm || '').trim());
+  const h24 = match ? Math.min(23, Math.max(0, parseInt(match[1], 10))) : 22;
+  const mins = match ? Math.min(59, Math.max(0, parseInt(match[2], 10))) : 0;
+  const isPm = h24 >= 12;
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const minStr = String(mins).padStart(2, '0');
+  return {
+    ar: `${h12}:${minStr} ${isPm ? 'مساءً' : 'صباحاً'}`,
+    en: `${h12}:${minStr} ${isPm ? 'PM' : 'AM'}`,
+  };
+}
+
+/**
+ * Evaluates live order cutoff status and calculates the target morning delivery batch date.
+ */
+export function evaluateCutoffStatus(config: StoreConfig, now: Date = new Date()): CutoffStatus {
+  const [cutH, cutM] = (config.cutoffTime || '22:00').split(':').map((n) => parseInt(n, 10) || 0);
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const cutoffMinutes = cutH * 60 + cutM;
+  const isBeforeCutoff = nowMinutes < cutoffMinutes;
+
+  const targetDate = new Date(now);
+  // If before tonight's cutoff -> delivered tomorrow morning; if past cutoff -> day after tomorrow morning
+  targetDate.setDate(targetDate.getDate() + (isBeforeCutoff ? 1 : 2));
+  const yyyy = targetDate.getFullYear();
+  const mm = String(targetDate.getMonth() + 1).padStart(2, '0');
+  const dd = String(targetDate.getDate()).padStart(2, '0');
+
+  const minutesUntilCutoff = isBeforeCutoff
+    ? cutoffMinutes - nowMinutes
+    : 24 * 60 - nowMinutes + cutoffMinutes;
+
+  const cutFmt = formatTime12h(config.cutoffTime || '22:00');
+  const delFmt = formatTime12h(config.deliveryTime || '07:00');
+
+  return {
+    isBeforeCutoff,
+    cutoffTimeFormattedAr: cutFmt.ar,
+    cutoffTimeFormattedEn: cutFmt.en,
+    deliveryTimeFormattedAr: delFmt.ar,
+    deliveryTimeFormattedEn: delFmt.en,
+    targetDeliveryDate: `${yyyy}-${mm}-${dd}`,
+    minutesUntilCutoff,
+  };
+}
+
+export interface OrderCalculationResult {
+  valid: boolean;
+  errorAr?: string;
+  errorEn?: string;
+  items: B2BOrderItem[];
+  itemsSummary: string;
+  subtotal: number;
+  deliveryFee: number;
+  vatAmount: number;
+  grandTotal: number;
+}
+
+/**
+ * Shared authoritative order validation & pricing calculation.
+ * Never trusts client-submitted prices or totals.
+ */
+export function calculateAuthoritativeOrder(
+  entries: CartEntry[],
+  catalog: WholesaleProduct[],
+  config: StoreConfig
+): OrderCalculationResult {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return {
+      valid: false,
+      errorAr: 'السلة فارغة — أضف صنفاً واحداً على الأقل.',
+      errorEn: 'Cart is empty — add at least one item.',
+      items: [],
+      itemsSummary: '',
+      subtotal: 0,
+      deliveryFee: 0,
+      vatAmount: 0,
+      grandTotal: 0,
+    };
+  }
+
+  if (entries.length > 100) {
+    return {
+      valid: false,
+      errorAr: 'الحد الأقصى للطلب الواحد هو 100 صنف.',
+      errorEn: 'Maximum 100 line items per order.',
+      items: [],
+      itemsSummary: '',
+      subtotal: 0,
+      deliveryFee: 0,
+      vatAmount: 0,
+      grandTotal: 0,
+    };
+  }
+
+  const productMap = new Map(catalog.map((p) => [p.id, p]));
+  const mergedQty = new Map<string, number>();
+
+  for (const entry of entries) {
+    const qty = Number(entry.quantity);
+    if (!entry.productId || !Number.isFinite(qty) || qty <= 0) {
+      return {
+        valid: false,
+        errorAr: 'كمية غير صالحة في السلة.',
+        errorEn: 'Invalid item quantity in cart.',
+        items: [],
+        itemsSummary: '',
+        subtotal: 0,
+        deliveryFee: 0,
+        vatAmount: 0,
+        grandTotal: 0,
+      };
+    }
+    mergedQty.set(entry.productId, (mergedQty.get(entry.productId) || 0) + qty);
+  }
+
+  const items: B2BOrderItem[] = [];
+  let subtotal = 0;
+
+  for (const [productId, quantity] of mergedQty.entries()) {
+    const product = productMap.get(productId);
+    if (!product || !product.active) {
+      return {
+        valid: false,
+        errorAr: 'أحد الأصناف المطلوبة لم يعد متوفراً في الكتالوج.',
+        errorEn: 'One of the requested items is no longer available.',
+        items: [],
+        itemsSummary: '',
+        subtotal: 0,
+        deliveryFee: 0,
+        vatAmount: 0,
+        grandTotal: 0,
+      };
+    }
+
+    if (!product.inStock || product.stockQuantity <= 0) {
+      return {
+        valid: false,
+        errorAr: `الصنف "${product.nameAr}" نفد من المخزون حالياً.`,
+        errorEn: `"${product.nameEn}" is currently out of stock.`,
+        items: [],
+        itemsSummary: '',
+        subtotal: 0,
+        deliveryFee: 0,
+        vatAmount: 0,
+        grandTotal: 0,
+      };
+    }
+
+    if (quantity < product.moq) {
+      return {
+        valid: false,
+        errorAr: `الحد الأدنى لطلب "${product.nameAr}" هو ${product.moq} ${product.unitLabelAr}.`,
+        errorEn: `Minimum order quantity for "${product.nameEn}" is ${product.moq} ${product.unitLabelEn}.`,
+        items: [],
+        itemsSummary: '',
+        subtotal: 0,
+        deliveryFee: 0,
+        vatAmount: 0,
+        grandTotal: 0,
+      };
+    }
+
+    if (quantity > product.stockQuantity) {
+      return {
+        valid: false,
+        errorAr: `الكمية المطلوبة من "${product.nameAr}" تتجاوز المتوفر (${product.stockQuantity} ${product.unitLabelAr}).`,
+        errorEn: `Requested quantity for "${product.nameEn}" exceeds available stock (${product.stockQuantity} ${product.unitLabelEn}).`,
+        items: [],
+        itemsSummary: '',
+        subtotal: 0,
+        deliveryFee: 0,
+        vatAmount: 0,
+        grandTotal: 0,
+      };
+    }
+
+    const unitPrice = getEffectivePrice(product, quantity);
+    const lineTotal = Math.round(unitPrice * quantity * 100) / 100;
+    subtotal = Math.round((subtotal + lineTotal) * 100) / 100;
+
+    items.push({
+      productId: product.id,
+      sku: product.sku,
+      nameAr: product.nameAr,
+      nameEn: product.nameEn,
+      category: product.category,
+      unit: product.unit,
+      unitLabelAr: product.unitLabelAr,
+      unitLabelEn: product.unitLabelEn,
+      packSpecsAr: product.packSpecsAr,
+      unitPrice,
+      quantity,
+      lineTotal,
+      imageUrl: product.imageUrl,
+    });
+  }
+
+  const deliveryFee =
+    config.freeDeliveryThreshold > 0 && subtotal >= config.freeDeliveryThreshold
+      ? 0
+      : Math.max(0, Number(config.deliveryFee) || 0);
+
+  const preVatTotal = Math.round((subtotal + deliveryFee) * 100) / 100;
+  const vat = calculateVatBreakdown(
+    preVatTotal,
+    config.pricesIncludeVat,
+    config.vatRate,
+    config.zatcaComplianceType
+  );
+
+  const itemsSummary = items
+    .map((item) => `${item.quantity} ${item.unitLabelAr} ${item.nameAr}`)
+    .join('، ')
+    .slice(0, 990);
+
+  return {
+    valid: true,
+    items,
+    itemsSummary,
+    subtotal,
+    deliveryFee,
+    vatAmount: vat.vatAmount,
+    grandTotal: vat.totalWithVat,
+  };
+}
+
+export interface AdjustedOrderItemInput {
+  productId: string;
+  quantity: number;
+  unitPrice?: number;
+}
+
+export interface RecalculatedOrderResult {
+  valid: boolean;
+  errorAr?: string;
+  errorEn?: string;
+  updatedOrder?: B2BOrder;
+  /** Positive means stock returned to warehouse; negative means additional stock deducted */
+  stockDeltas: Array<{ productId: string; delta: number }>;
+  /** newGrandTotal - oldGrandTotal (positive = extra charge, negative = credit refund) */
+  creditDelta: number;
+}
+
+/**
+ * 5 AM Short-Ship & Market Adjustment Engine:
+ * Allows admin to adjust quantities (including setting to 0 for unavailable items) or
+ * unit prices on an existing order before delivery, recalculating ZATCA VAT, delivery fee,
+ * stock return deltas, and monthly-tab balance delta atomically.
+ */
+export function recalculateAdjustedOrder(
+  existing: B2BOrder,
+  edits: AdjustedOrderItemInput[],
+  config: StoreConfig,
+  adjustmentNote?: string
+): RecalculatedOrderResult {
+  if (!Array.isArray(edits) || edits.length === 0) {
+    return {
+      valid: false,
+      errorAr: 'لم يتم إرسال تعديلات للطلب.',
+      errorEn: 'No item adjustments provided.',
+      stockDeltas: [],
+      creditDelta: 0,
+    };
+  }
+
+  const editMap = new Map(edits.map((e) => [e.productId, e]));
+  const updatedItems: B2BOrderItem[] = [];
+  const stockDeltas: Array<{ productId: string; delta: number }> = [];
+  let subtotal = 0;
+
+  for (const orig of existing.items) {
+    const edit = editMap.get(orig.productId);
+    const nextQty = edit !== undefined ? Number(edit.quantity) : orig.quantity;
+    if (!Number.isFinite(nextQty) || nextQty < 0) {
+      return {
+        valid: false,
+        errorAr: `كمية غير صالحة للصنف "${orig.nameAr}".`,
+        errorEn: `Invalid quantity for "${orig.nameEn}".`,
+        stockDeltas: [],
+        creditDelta: 0,
+      };
+    }
+
+    const roundedQty = Math.round(nextQty * 1000) / 1000;
+    const stockReturn = Math.round((orig.quantity - roundedQty) * 1000) / 1000;
+    if (stockReturn !== 0) {
+      stockDeltas.push({ productId: orig.productId, delta: stockReturn });
+    }
+
+    if (roundedQty <= 0) {
+      // Dropped due to 5 AM market shortage
+      continue;
+    }
+
+    const nextUnitPrice =
+      edit?.unitPrice !== undefined && Number.isFinite(Number(edit.unitPrice)) && Number(edit.unitPrice) >= 0
+        ? Math.round(Number(edit.unitPrice) * 100) / 100
+        : orig.unitPrice;
+    const lineTotal = Math.round(nextUnitPrice * roundedQty * 100) / 100;
+    subtotal = Math.round((subtotal + lineTotal) * 100) / 100;
+
+    updatedItems.push({
+      ...orig,
+      quantity: roundedQty,
+      unitPrice: nextUnitPrice,
+      lineTotal,
+    });
+  }
+
+  if (updatedItems.length === 0) {
+    return {
+      valid: false,
+      errorAr: 'يجب الإبقاء على صنف واحد على الأقل، أو إلغاء الطلب بالكامل.',
+      errorEn: 'Keep at least one item, or cancel the order instead.',
+      stockDeltas: [],
+      creditDelta: 0,
+    };
+  }
+
+  const deliveryFee =
+    config.freeDeliveryThreshold > 0 && subtotal >= config.freeDeliveryThreshold
+      ? 0
+      : Math.max(0, Number(config.deliveryFee) || 0);
+
+  const preVatTotal = Math.round((subtotal + deliveryFee) * 100) / 100;
+  const vat = calculateVatBreakdown(
+    preVatTotal,
+    config.pricesIncludeVat,
+    config.vatRate,
+    config.zatcaComplianceType
+  );
+
+  const itemsSummary = updatedItems
+    .map((item) => `${item.quantity} ${item.unitLabelAr} ${item.nameAr}`)
+    .join('، ')
+    .slice(0, 990);
+
+  const nowIso = new Date().toISOString();
+  const cleanNote = (adjustmentNote ?? existing.adjustmentNote ?? '').trim().slice(0, 300);
+
+  const updatedOrder: B2BOrder = {
+    ...existing,
+    items: updatedItems,
+    itemsSummary,
+    subtotal,
+    deliveryFee,
+    vatAmount: vat.vatAmount,
+    grandTotal: vat.totalWithVat,
+    ...(cleanNote ? { adjustmentNote: cleanNote } : {}),
+    adjustedAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const creditDelta = Math.round((updatedOrder.grandTotal - existing.grandTotal) * 100) / 100;
+
+  return {
+    valid: true,
+    updatedOrder,
+    stockDeltas,
+    creditDelta,
+  };
+}
+
+/**
+ * Morning Supplier Batch Sheet Aggregator (Critical B2B Feature):
+ * Aggregates all overnight/active restaurant orders into total quantities per product
+ * so warehouse & produce suppliers pack one single morning run effortlessly.
+ */
+export function aggregateMorningBatch(
+  orders: B2BOrder[],
+  options?: {
+    batchDate?: string;
+    includeStatuses?: B2BOrder['status'][];
+    categoryFilter?: ProductCategory | 'all';
+  }
+): MorningBatchItem[] {
+  const allowedStatuses = new Set(
+    options?.includeStatuses || ['new', 'preparing']
+  );
+
+  const grouped = new Map<string, MorningBatchItem>();
+
+  for (const order of orders) {
+    if (!allowedStatuses.has(order.status)) continue;
+    if (options?.batchDate && options.batchDate !== 'all' && order.cutoffBatchDate !== options.batchDate) {
+      continue;
+    }
+
+    for (const item of order.items || []) {
+      if (
+        options?.categoryFilter &&
+        options.categoryFilter !== 'all' &&
+        item.category !== options.categoryFilter
+      ) {
+        continue;
+      }
+
+      const existing = grouped.get(item.productId);
+      if (existing) {
+        existing.totalQuantity = Math.round((existing.totalQuantity + item.quantity) * 1000) / 1000;
+        existing.orderCount += 1;
+        existing.totalValue = Math.round((existing.totalValue + item.lineTotal) * 100) / 100;
+        existing.restaurants.push({
+          orderNumber: order.orderNumber,
+          restaurantName: order.restaurantName,
+          quantity: item.quantity,
+        });
+      } else {
+        grouped.set(item.productId, {
+          productId: item.productId,
+          sku: item.sku,
+          nameAr: item.nameAr,
+          nameEn: item.nameEn,
+          category: item.category,
+          unit: item.unit,
+          unitLabelAr: item.unitLabelAr,
+          unitLabelEn: item.unitLabelEn,
+          packSpecsAr: item.packSpecsAr,
+          totalQuantity: item.quantity,
+          orderCount: 1,
+          totalValue: item.lineTotal,
+          restaurants: [
+            {
+              orderNumber: order.orderNumber,
+              restaurantName: order.restaurantName,
+              quantity: item.quantity,
+            },
+          ],
+        });
+      }
+    }
+  }
+
+  const categoryRank: Record<string, number> = {
+    produce: 0,
+    disposables: 1,
+    cleaning: 2,
+  };
+
+  return Array.from(grouped.values()).sort((a, b) => {
+    const rankA = categoryRank[a.category] ?? 3;
+    const rankB = categoryRank[b.category] ?? 3;
+    const rankDiff = rankA - rankB;
+    if (rankDiff !== 0) return rankDiff;
+    return b.totalQuantity - a.totalQuantity;
+  });
+}
+
+export interface DriverRunSummary {
+  stops: B2BOrder[];
+  totalStops: number;
+  deliveredStops: number;
+  pendingStops: number;
+  totalCodToCollect: number;
+  totalCodCollected: number;
+  totalOnTabValue: number;
+  totalBankTransferValue: number;
+  totalRunValue: number;
+}
+
+/**
+ * Builds the 7 AM Driver Delivery Run Sheet with stop ordering (pending first)
+ * and exact COD cash-to-collect totals vs. monthly tab and bank transfer stops.
+ */
+export function buildDriverDeliverySummary(
+  orders: B2BOrder[],
+  batchDate: string = 'all'
+): DriverRunSummary {
+  const filtered = orders.filter((o) => {
+    if (o.status === 'cancelled') return false;
+    if (batchDate !== 'all' && o.cutoffBatchDate !== batchDate) return false;
+    return true;
+  });
+
+  const statusOrder: Record<B2BOrder['status'], number> = {
+    out_for_delivery: 0,
+    preparing: 1,
+    new: 2,
+    delivered: 3,
+    cancelled: 4,
+  };
+
+  const stops = [...filtered].sort((a, b) => {
+    const diff = statusOrder[a.status] - statusOrder[b.status];
+    if (diff !== 0) return diff;
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+
+  let deliveredStops = 0;
+  let totalCodToCollect = 0;
+  let totalCodCollected = 0;
+  let totalOnTabValue = 0;
+  let totalBankTransferValue = 0;
+  let totalRunValue = 0;
+
+  for (const stop of stops) {
+    totalRunValue = Math.round((totalRunValue + stop.grandTotal) * 100) / 100;
+    if (stop.status === 'delivered') {
+      deliveredStops += 1;
+    }
+    if (stop.paymentMethod === 'cod') {
+      if (stop.paymentStatus === 'paid') {
+        totalCodCollected = Math.round((totalCodCollected + stop.grandTotal) * 100) / 100;
+      } else {
+        totalCodToCollect = Math.round((totalCodToCollect + stop.grandTotal) * 100) / 100;
+      }
+    } else if (stop.paymentMethod === 'monthly_tab') {
+      totalOnTabValue = Math.round((totalOnTabValue + stop.grandTotal) * 100) / 100;
+    } else if (stop.paymentMethod === 'bank_transfer') {
+      totalBankTransferValue = Math.round((totalBankTransferValue + stop.grandTotal) * 100) / 100;
+    }
+  }
+
+  return {
+    stops,
+    totalStops: stops.length,
+    deliveredStops,
+    pendingStops: stops.length - deliveredStops,
+    totalCodToCollect,
+    totalCodCollected,
+    totalOnTabValue,
+    totalBankTransferValue,
+    totalRunValue,
+  };
+}
+
+/**
+ * Generates a 1-tap Google Maps navigation link for the driver:
+ * prefers the restaurant's saved GPS pin URL, falling back to an address + city query.
+ */
+export function buildGoogleMapsDirectionsUrl(
+  order: Pick<B2BOrder, 'gpsUrl' | 'deliveryAddress' | 'restaurantName'>,
+  config?: Pick<StoreConfig, 'cityAr'> | null
+): string {
+  if (order.gpsUrl && /^https?:\/\//i.test(order.gpsUrl.trim())) {
+    return order.gpsUrl.trim();
+  }
+  const query = [order.restaurantName, order.deliveryAddress, config?.cityAr || '']
+    .map((s) => (s || '').trim())
+    .filter(Boolean)
+    .join(' ');
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
+/**
+ * Generates a 1-tap WhatsApp "Driver On The Way" notification to the restaurant.
+ */
+export function buildDriverOnTheWayWhatsAppUrl(
+  order: B2BOrder,
+  config: Pick<StoreConfig, 'storeNameAr' | 'storeNameEn'>,
+  lang: Lang = 'ar'
+): string {
+  const cleanPhone = normalizePhoneKey(order.contactPhone);
+  const codNoteAr =
+    order.paymentMethod === 'cod' && order.paymentStatus !== 'paid'
+      ? `\nالمبلغ المطلوب عند الاستلام: *${order.grandTotal.toFixed(2)} ر.س*`
+      : order.paymentMethod === 'monthly_tab'
+        ? '\nالدفع: مسجل على الآجل الشهري'
+        : '';
+  const codNoteEn =
+    order.paymentMethod === 'cod' && order.paymentStatus !== 'paid'
+      ? `\nCash to collect on delivery: *${order.grandTotal.toFixed(2)} SAR*`
+      : order.paymentMethod === 'monthly_tab'
+        ? '\nPayment: Approved Monthly Tab'
+        : '';
+
+  const text =
+    lang === 'en'
+      ? `Hello ${order.restaurantName}, your *${config.storeNameEn}* morning delivery (#${order.orderNumber}) is on the way now!${codNoteEn}`
+      : `السلام عليكم *${order.restaurantName}*، مندوب *${config.storeNameAr}* في الطريق إليكم الآن لتسليم طلبكم رقم *#${order.orderNumber}* (${order.items.length} أصناف).${codNoteAr}`;
+
+  return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
+}
+
+/**
+ * Exports Morning Supplier Batch Sheet to UTF-8 BOM CSV for Excel/Google Sheets.
+ */
+export function exportMorningBatchCsv(items: MorningBatchItem[], batchLabel: string): string {
+  const headers = [
+    'Batch Date',
+    'SKU',
+    'Product (AR)',
+    'Product (EN)',
+    'Category',
+    'Total Quantity',
+    'Unit (AR)',
+    'Unit (EN)',
+    'Pack Specs',
+    'Orders Count',
+    'Restaurant Breakdown',
+    'Total Value (SAR)',
+  ];
+
+  const escape = (val: unknown) => {
+    const s = String(val ?? '');
+    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+
+  const rows = items.map((item) => [
+    batchLabel,
+    item.sku,
+    item.nameAr,
+    item.nameEn,
+    item.category,
+    item.totalQuantity,
+    item.unitLabelAr,
+    item.unitLabelEn,
+    item.packSpecsAr,
+    item.orderCount,
+    item.restaurants.map((r) => `${r.restaurantName} (${r.quantity})`).join(' | '),
+    item.totalValue.toFixed(2),
+  ]);
+
+  return '\uFEFF' + [headers.join(','), ...rows.map((r) => r.map(escape).join(','))].join('\r\n');
+}
+
+/**
+ * Exports Tawrida catalog to CSV (with UTF-8 BOM for Arabic Excel compatibility).
+ */
+export function exportTawridaCatalogCsv(products: WholesaleProduct[]): string {
+  const headers = [
+    'sku',
+    'name_ar',
+    'name_en',
+    'category',
+    'unit',
+    'pack_specs_ar',
+    'pack_specs_en',
+    'price',
+    'sale_price',
+    'cost_price',
+    'bulk_tiers',
+    'moq',
+    'stock',
+    'active',
+    'image_url',
+  ];
+
+  const escape = (val: unknown) => {
+    const s = String(val ?? '');
+    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+
+  const rows = products.map((p) => [
+    p.sku,
+    p.nameAr,
+    p.nameEn,
+    p.category,
+    p.unit,
+    p.packSpecsAr,
+    p.packSpecsEn,
+    p.price,
+    p.salePrice ?? '',
+    p.costPrice ?? '',
+    formatBulkTiersString(p.bulkTiers),
+    p.moq,
+    p.stockQuantity,
+    p.active ? 'yes' : 'no',
+    p.imageUrl,
+  ]);
+
+  return '\uFEFF' + [headers.join(','), ...rows.map((r) => r.map(escape).join(','))].join('\r\n');
+}
+
+/**
+ * Builds clean Arabic/English WhatsApp confirmation message with invoice link.
+ */
+export function buildTawridaWhatsAppMessage(
+  order: B2BOrder,
+  config: StoreConfig,
+  invoiceUrl: string,
+  lang: Lang = 'ar'
+): string {
+  const paymentLabels: Record<B2BOrder['paymentMethod'], { ar: string; en: string }> = {
+    cod: { ar: 'دفع عند الاستلام', en: 'Cash on Delivery' },
+    bank_transfer: { ar: 'تحويل بنكي', en: 'Bank Transfer' },
+    monthly_tab: { ar: 'آجل شهري (حساب معتمد)', en: 'Approved Monthly Tab' },
+  };
+
+  const lines = order.items
+    .map(
+      (item) =>
+        `• ${item.quantity} ${lang === 'ar' ? item.unitLabelAr : item.unitLabelEn} — ${
+          lang === 'ar' ? item.nameAr : item.nameEn
+        } (${item.lineTotal.toFixed(2)} ${lang === 'ar' ? 'ر.س' : 'SAR'})`
+    )
+    .join('\n');
+
+  if (lang === 'en') {
+    return `Hello *${config.storeNameEn}*,\nNew wholesale order confirmation:\n\nOrder #: *${order.orderNumber}*\nRestaurant: ${order.restaurantName}\nPhone: ${order.contactPhone}\nAddress: ${order.deliveryAddress}${
+      order.gpsUrl ? `\nLocation: ${order.gpsUrl}` : ''
+    }${order.deliveryNote ? `\nNote: ${order.deliveryNote}` : ''}\n\nItems:\n${lines}\n\nTotal: *${order.grandTotal.toFixed(2)} SAR* (incl. VAT)\nPayment: ${paymentLabels[order.paymentMethod].en}\nDelivery Run: ${order.cutoffBatchDate} at ${config.deliveryTime}\n\nInvoice Link:\n${invoiceUrl}`;
+  }
+
+  return `السلام عليكم فريق *${config.storeNameAr}*،\nتأكيد طلب توريد جملة جديد:\n\nرقم الطلب: *#${order.orderNumber}*\nالمطعم: ${order.restaurantName}\nالجوال: ${order.contactPhone}\nالعنوان: ${order.deliveryAddress}${
+    order.gpsUrl ? `\nالموقع (GPS): ${order.gpsUrl}` : ''
+  }${order.deliveryNote ? `\nملاحظة التوصيل: ${order.deliveryNote}` : ''}\n\nالأصناف المطلوبة:\n${lines}\n\nالإجمالي: *${order.grandTotal.toFixed(2)} ر.س* (شامل الضريبة)\nطريقة الدفع: ${paymentLabels[order.paymentMethod].ar}\nدفعة التوصيل الصباحي: ${order.cutoffBatchDate} الساعة ${formatTime12h(config.deliveryTime).ar}\n\nرابط الفاتورة:\n${invoiceUrl}`;
+}
+
+export function createWhatsAppConfirmUrl(whatsappNumber: string, message: string): string {
+  const cleanPhone = normalizePhoneKey(whatsappNumber);
+  return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
+}
+
+export const CATALOG_PAGE_SIZE = 36;
+
+export function formatSAR(amount: number, lang: Lang = 'ar'): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const formatted = safe.toFixed(2).replace(/\.00$/, '');
+  return lang === 'ar' ? `${formatted} ر.س` : `SAR ${formatted}`;
+}
+

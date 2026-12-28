@@ -1,0 +1,254 @@
+export type Lang = 'ar' | 'en';
+
+export type BuiltinProductCategory = 'disposables' | 'cleaning' | 'produce';
+export type ProductCategory = string;
+
+export interface CatalogCategory {
+  id: string;
+  ar: string;
+  en: string;
+  phaseAr?: string;
+  phaseEn?: string;
+}
+
+export interface BulkPriceTier {
+  minQty: number;
+  unitPrice: number;
+}
+
+export type WholesaleUnit = 'carton' | 'sack' | 'crate' | 'pack' | 'kg';
+
+export type PaymentMethod = 'cod' | 'bank_transfer' | 'monthly_tab';
+
+export type PaymentStatus = 'unpaid' | 'paid' | 'on_tab';
+
+export type OrderStatus =
+  | 'new'
+  | 'preparing'
+  | 'out_for_delivery'
+  | 'delivered'
+  | 'cancelled';
+
+export interface StoreConfig {
+  storeNameAr: string;
+  storeNameEn: string;
+  cutoffTime: string; // HH:mm (24h), e.g. "22:00"
+  deliveryTime: string; // HH:mm (24h), e.g. "07:00"
+  bannerNoticeAr: string;
+  bannerNoticeEn: string;
+  whatsappNumber: string;
+  supportPhone: string;
+  cityAr: string;
+  cityEn: string;
+  vatNumber: string;
+  commercialRegister: string;
+  zatcaComplianceType: 'non_registered' | 'phase_1';
+  pricesIncludeVat: boolean;
+  vatRate: number; // 0.15
+  bankName: string;
+  bankIban: string;
+  bankAccountHolder: string;
+  freeDeliveryThreshold: number;
+  deliveryFee: number;
+  isAcceptingOrders: boolean;
+  closedMessageAr: string;
+  closedMessageEn: string;
+  customCategories?: CatalogCategory[];
+  updatedAt: string;
+}
+
+export interface WholesaleProduct {
+  id: string;
+  sku: string;
+  nameAr: string;
+  nameEn: string;
+  category: ProductCategory;
+  subCategory?: string;
+  unit: WholesaleUnit;
+  unitLabelAr: string;
+  unitLabelEn: string;
+  packSpecsAr: string;
+  packSpecsEn: string;
+  price: number;
+  salePrice?: number;
+  costPrice?: number; // Admin-only purchase cost for profit margin tracking
+  bulkTiers?: BulkPriceTier[]; // Volume discounts e.g. [{ minQty: 5, unitPrice: 88 }]
+  moq: number;
+  step?: number;
+  stockQuantity: number;
+  inStock: boolean;
+  active: boolean;
+  featured?: boolean;
+  imageUrl: string;
+  updatedAt: string;
+}
+
+export interface IndexedWholesaleProduct extends WholesaleProduct {
+  _searchIndex: string;
+}
+
+export interface CartEntry {
+  productId: string;
+  quantity: number;
+}
+
+export interface B2BOrderItem {
+  productId: string;
+  sku: string;
+  nameAr: string;
+  nameEn: string;
+  category: ProductCategory;
+  unit: WholesaleUnit;
+  unitLabelAr: string;
+  unitLabelEn: string;
+  packSpecsAr: string;
+  unitPrice: number;
+  quantity: number;
+  lineTotal: number;
+  imageUrl: string;
+}
+
+export interface B2BOrder {
+  id: string;
+  orderNumber: string;
+  restaurantName: string;
+  contactPhone: string;
+  deliveryAddress: string;
+  gpsUrl?: string;
+  deliveryNote?: string;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  status: OrderStatus;
+  items: B2BOrderItem[];
+  itemsSummary: string;
+  subtotal: number;
+  deliveryFee: number;
+  vatAmount: number;
+  grandTotal: number;
+  cutoffBatchDate: string; // YYYY-MM-DD of target morning delivery run
+  creditAccountId?: string;
+  bankSenderName?: string;
+  adjustmentNote?: string;
+  adjustedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RestaurantProfile {
+  restaurantName: string;
+  contactPhone: string;
+  deliveryAddress: string;
+  gpsUrl?: string;
+  deliveryNote?: string;
+}
+
+export interface CreditLedgerEntry {
+  id: string;
+  accountId: string;
+  type: 'charge' | 'payment';
+  amount: number;
+  balanceAfter: number;
+  orderId?: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface CreditAccount {
+  id: string;
+  restaurantName: string;
+  contactPhone: string;
+  normalizedPhone: string;
+  creditLimit: number;
+  currentBalance: number;
+  active: boolean;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+  ledger?: CreditLedgerEntry[];
+}
+
+export interface MorningBatchItem {
+  productId: string;
+  sku: string;
+  nameAr: string;
+  nameEn: string;
+  category: ProductCategory;
+  unit: WholesaleUnit;
+  unitLabelAr: string;
+  unitLabelEn: string;
+  packSpecsAr: string;
+  totalQuantity: number;
+  orderCount: number;
+  totalValue: number;
+  restaurants: Array<{
+    orderNumber: string;
+    restaurantName: string;
+    quantity: number;
+  }>;
+}
+
+export interface CutoffStatus {
+  isBeforeCutoff: boolean;
+  cutoffTimeFormattedAr: string;
+  cutoffTimeFormattedEn: string;
+  deliveryTimeFormattedAr: string;
+  deliveryTimeFormattedEn: string;
+  targetDeliveryDate: string; // YYYY-MM-DD
+  minutesUntilCutoff: number;
+}
+
+export interface CustomerPortalLookup {
+  found: boolean;
+  normalizedPhone: string;
+  orders: B2BOrder[];
+  creditAccount: {
+    id: string;
+    restaurantName: string;
+    creditLimit: number;
+    currentBalance: number;
+    remainingCredit: number;
+    active: boolean;
+    ledger: CreditLedgerEntry[];
+  } | null;
+}
+
+export const WHOLESALE_UNITS: Record<
+  WholesaleUnit,
+  { ar: string; en: string; zatcaCode: string }
+> = {
+  carton: { ar: 'كرتون', en: 'Carton', zatcaCode: 'CT' },
+  sack: { ar: 'كيس', en: 'Sack', zatcaCode: 'BG' },
+  crate: { ar: 'صندوق', en: 'Crate', zatcaCode: 'CR' },
+  pack: { ar: 'شدة', en: 'Pack', zatcaCode: 'PK' },
+  kg: { ar: 'كيلو', en: 'Kg', zatcaCode: 'KGM' },
+};
+
+export const CATEGORY_META: Record<
+  BuiltinProductCategory,
+  { ar: string; en: string; phaseAr: string; phaseEn: string }
+> = {
+  disposables: {
+    ar: 'التغليف والمستهلكات',
+    en: 'Disposables & Packaging',
+    phaseAr: 'مستهلكات يومية',
+    phaseEn: 'Daily Essentials',
+  },
+  cleaning: {
+    ar: 'المنظفات والتعقيم',
+    en: 'Cleaning & Hygiene',
+    phaseAr: 'نظافة المطبخ',
+    phaseEn: 'Kitchen Hygiene',
+  },
+  produce: {
+    ar: 'الخضار والفواكه الطازجة',
+    en: 'Fresh Produce',
+    phaseAr: 'توريد الفجر اليومي',
+    phaseEn: 'Morning Run',
+  },
+};
+
+export const DEFAULT_CATEGORIES: CatalogCategory[] = [
+  { id: 'disposables', ...CATEGORY_META.disposables },
+  { id: 'cleaning', ...CATEGORY_META.cleaning },
+  { id: 'produce', ...CATEGORY_META.produce },
+];

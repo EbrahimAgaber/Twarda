@@ -1,0 +1,1177 @@
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import type { IncomingMessage, ServerResponse } from 'http';
+import {
+  B2BOrder,
+  CartEntry,
+  CatalogCategory,
+  CreditAccount,
+  CreditLedgerEntry,
+  PaymentMethod,
+  StoreConfig,
+  WHOLESALE_UNITS,
+  WholesaleProduct,
+} from '../types/tawrida';
+import { DEFAULT_STORE_CONFIG } from '../data/tawridaDefaults';
+import {
+  AdjustedOrderItemInput,
+  calculateAuthoritativeOrder,
+  evaluateCutoffStatus,
+  isValidSaudiPhone,
+  normalizePhoneKey,
+  recalculateAdjustedOrder,
+  sanitizeBulkTiers,
+  slugifyCategoryId,
+} from '../utils/tawridaLogic';
+
+const OWNER_ADMIN_EMAIL = 'gaberibra48@gmail.com';
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_PATH = path.join(DATA_DIR, 'tawrida-db.json');
+
+interface ClaimedAdminCredential {
+  salt: string;
+  hash: string;
+  claimedAt: string;
+}
+
+interface TawridaDatabase {
+  version: string;
+  config: StoreConfig;
+  products: WholesaleProduct[];
+  orders: B2BOrder[];
+  creditAccounts: CreditAccount[];
+  adminCredential?: ClaimedAdminCredential;
+  updatedAt: string;
+}
+
+const SESSION_SIGNING_SECRET =
+  process.env.TAWRIDA_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+let memoryDb: TawridaDatabase | null = null;
+let writeQueue: Promise<void> = Promise.resolve();
+
+function createInitialDb(): TawridaDatabase {
+  return {
+    version: '2.0.0',
+    config: { ...DEFAULT_STORE_CONFIG },
+    products: [],
+    orders: [],
+    creditAccounts: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function readDb(): TawridaDatabase {
+  if (memoryDb) return memoryDb;
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (fs.existsSync(DB_PATH)) {
+      const raw = fs.readFileSync(DB_PATH, 'utf-8');
+      if (raw.trim()) {
+        const parsed = JSON.parse(raw) as Partial<TawridaDatabase>;
+        if (parsed && parsed.config && Array.isArray(parsed.products)) {
+          memoryDb = {
+            version: parsed.version || '1.0.0',
+            config: { ...DEFAULT_STORE_CONFIG, ...parsed.config },
+            products: parsed.products,
+            orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+            creditAccounts: Array.isArray(parsed.creditAccounts)
+              ? parsed.creditAccounts
+              : [],
+            adminCredential: parsed.adminCredential,
+            updatedAt: parsed.updatedAt || new Date().toISOString(),
+          };
+          return memoryDb;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Tawrida DB read fallback:', err);
+  }
+  memoryDb = createInitialDb();
+  persistDb(memoryDb).catch(() => {});
+  return memoryDb;
+}
+
+async function persistDb(db: TawridaDatabase): Promise<void> {
+  memoryDb = db;
+  db.updatedAt = new Date().toISOString();
+  writeQueue = writeQueue.then(async () => {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        await fs.promises.mkdir(DATA_DIR, { recursive: true });
+      }
+      const tmp = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
+      await fs.promises.writeFile(tmp, JSON.stringify(db, null, 2), 'utf-8');
+      await fs.promises.rename(tmp, DB_PATH);
+    } catch (err) {
+      console.error('Tawrida DB persist error:', err);
+    }
+  });
+  return writeQueue;
+}
+
+function readBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(data));
+}
+
+function hashPasscode(passcode: string, salt: string): string {
+  return crypto.scryptSync(passcode, salt, 64).toString('hex');
+}
+
+function verifyScryptPasscode(passcode: string, cred: ClaimedAdminCredential): boolean {
+  const derived = hashPasscode(passcode, cred.salt);
+  const a = Buffer.from(derived, 'hex');
+  const b = Buffer.from(cred.hash, 'hex');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function issueAdminBearerToken(subject: string): string {
+  const payloadObj = {
+    sub: subject,
+    role: 'owner',
+    exp: Date.now() + 12 * 60 * 60 * 1000, // 12h
+  };
+  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAdminBearerToken(req: IncomingMessage): boolean {
+  const raw = req.headers['authorization'];
+  const header = Array.isArray(raw) ? raw[0] : raw || '';
+  if (!header.startsWith('Bearer ')) return false;
+  const token = header.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(payload)
+    .digest('base64url');
+  if (!timingSafeStringEqual(sig, expectedSig)) return false;
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as {
+      role?: string;
+      exp?: number;
+    };
+    return decoded.role === 'owner' && typeof decoded.exp === 'number' && decoded.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verifies a Firebase ID token against Google's Identity Toolkit accounts:lookup endpoint
+ * so Google Sign-In works even without IAM service-account credentials.
+ */
+async function verifyFirebaseOwnerIdToken(idToken: string): Promise<boolean> {
+  if (!idToken || idToken.length < 40) return false;
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(configPath)) return false;
+    const cfg = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as { apiKey?: string };
+    if (!cfg.apiKey) return false;
+
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return false;
+    const data = (await resp.json()) as {
+      users?: Array<{ email?: string; emailVerified?: boolean }>;
+    };
+    const user = data.users?.[0];
+    return Boolean(
+      user?.email &&
+        user.emailVerified === true &&
+        user.email.toLowerCase() === OWNER_ADMIN_EMAIL.toLowerCase()
+    );
+  } catch {
+    return false;
+  }
+}
+
+function generateOrderNumber(): string {
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(-2);
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const rnd = String(100 + (crypto.randomBytes(2).readUInt16BE(0) % 900));
+  return `TW-${yy}${mm}${dd}-${rnd}`;
+}
+
+function sanitizeSafeUrl(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().slice(0, 400);
+  if (!trimmed) return undefined;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return trimmed;
+  } catch {}
+  return undefined;
+}
+
+export async function handleTawridaApiRequest(
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<boolean> {
+  const rawUrl = req.url || '';
+  if (!rawUrl.startsWith('/api/tawrida')) return false;
+
+  const parsedUrl = new URL(rawUrl, 'http://localhost');
+  const pathname = parsedUrl.pathname;
+  const method = (req.method || 'GET').toUpperCase();
+
+  // 1. GET /api/tawrida/bootstrap (Public storefront data only — strips admin-only costPrice, NO orders or ledgers)
+  if (pathname === '/api/tawrida/bootstrap' && method === 'GET') {
+    const db = readDb();
+    const publicProducts = db.products
+      .filter((p) => p.active)
+      .map(({ costPrice: _hiddenCost, ...rest }) => rest);
+    sendJson(res, 200, {
+      config: db.config,
+      products: publicProducts,
+      lastSyncedAt: db.updatedAt,
+    });
+    return true;
+  }
+
+  // 1b. GET /api/tawrida/customer-portal?phone=... (Scoped strictly to matching phone: live orders, invoices, & monthly tab balance)
+  if (pathname === '/api/tawrida/customer-portal' && method === 'GET') {
+    const phone = parsedUrl.searchParams.get('phone') || '';
+    const norm = normalizePhoneKey(phone);
+    if (!norm || norm.length < 9) {
+      sendJson(res, 200, {
+        found: false,
+        normalizedPhone: norm,
+        orders: [],
+        creditAccount: null,
+      });
+      return true;
+    }
+    const db = readDb();
+    const matchingOrders = db.orders
+      .filter((o) => normalizePhoneKey(o.contactPhone) === norm)
+      .slice(0, 25);
+    const matchingAccount = db.creditAccounts.find(
+      (a) => normalizePhoneKey(a.contactPhone) === norm
+    );
+
+    sendJson(res, 200, {
+      found: matchingOrders.length > 0 || Boolean(matchingAccount),
+      normalizedPhone: norm,
+      orders: matchingOrders,
+      creditAccount: matchingAccount
+        ? {
+            id: matchingAccount.id,
+            restaurantName: matchingAccount.restaurantName,
+            creditLimit: matchingAccount.creditLimit,
+            currentBalance: matchingAccount.currentBalance,
+            remainingCredit: Math.max(
+              0,
+              Math.round((matchingAccount.creditLimit - matchingAccount.currentBalance) * 100) / 100
+            ),
+            active: matchingAccount.active,
+            ledger: (matchingAccount.ledger || []).slice(0, 20),
+          }
+        : null,
+    });
+    return true;
+  }
+
+  // 2. GET /api/tawrida/last-order?phone=... (Scoped strictly to matching phone for 1-Tap Repeat Last Order)
+  if (pathname === '/api/tawrida/last-order' && method === 'GET') {
+    const phone = parsedUrl.searchParams.get('phone') || '';
+    const norm = normalizePhoneKey(phone);
+    if (!norm || norm.length < 9) {
+      sendJson(res, 200, { found: false });
+      return true;
+    }
+    const db = readDb();
+    const match = db.orders.find(
+      (o) => o.status !== 'cancelled' && normalizePhoneKey(o.contactPhone) === norm
+    );
+    if (!match) {
+      sendJson(res, 200, { found: false });
+      return true;
+    }
+    sendJson(res, 200, {
+      found: true,
+      lastOrder: {
+        orderNumber: match.orderNumber,
+        createdAt: match.createdAt,
+        grandTotal: match.grandTotal,
+        restaurantName: match.restaurantName,
+        items: match.items.map((i) => ({
+          productId: i.productId,
+          quantity: i.quantity,
+          nameAr: i.nameAr,
+          nameEn: i.nameEn,
+        })),
+      },
+    });
+    return true;
+  }
+
+  // 3. GET /api/tawrida/credit-eligibility?phone=... (Checks only whether this phone is approved for Monthly Tab)
+  if (pathname === '/api/tawrida/credit-eligibility' && method === 'GET') {
+    const phone = parsedUrl.searchParams.get('phone') || '';
+    const norm = normalizePhoneKey(phone);
+    if (!norm || norm.length < 9) {
+      sendJson(res, 200, { approved: false });
+      return true;
+    }
+    const db = readDb();
+    const acc = db.creditAccounts.find(
+      (a) => a.active && normalizePhoneKey(a.contactPhone) === norm
+    );
+    if (!acc) {
+      sendJson(res, 200, { approved: false });
+      return true;
+    }
+    sendJson(res, 200, {
+      approved: true,
+      restaurantName: acc.restaurantName,
+      creditLimit: acc.creditLimit,
+      currentBalance: acc.currentBalance,
+      remainingCredit: Math.max(0, Math.round((acc.creditLimit - acc.currentBalance) * 100) / 100),
+    });
+    return true;
+  }
+
+  // 4. GET /api/tawrida/invoice?order=... (Public invoice view by exact order number)
+  if (pathname === '/api/tawrida/invoice' && method === 'GET') {
+    const orderNum = (parsedUrl.searchParams.get('order') || '').trim().toUpperCase();
+    if (!orderNum) {
+      sendJson(res, 400, { success: false, error: 'رقم الفاتورة مطلوب.' });
+      return true;
+    }
+    const db = readDb();
+    const found = db.orders.find(
+      (o) => o.orderNumber.toUpperCase() === orderNum || o.id.toUpperCase() === orderNum
+    );
+    if (!found) {
+      sendJson(res, 404, { success: false, error: 'الفاتورة غير موجودة.' });
+      return true;
+    }
+    sendJson(res, 200, { success: true, order: found });
+    return true;
+  }
+
+  // 5. POST /api/tawrida/orders (Server-Side Authoritative Validation & Order Creation)
+  if (pathname === '/api/tawrida/orders' && method === 'POST') {
+    try {
+      const raw = await readBody(req);
+      const body = JSON.parse(raw || '{}') as {
+        restaurantName?: string;
+        contactPhone?: string;
+        deliveryAddress?: string;
+        gpsUrl?: string;
+        deliveryNote?: string;
+        paymentMethod?: PaymentMethod;
+        bankSenderName?: string;
+        items?: CartEntry[];
+      };
+
+      const db = readDb();
+      if (!db.config.isAcceptingOrders) {
+        sendJson(res, 403, {
+          success: false,
+          error: db.config.closedMessageAr || 'استقبال الطلبات متوقف مؤقتاً.',
+        });
+        return true;
+      }
+
+      const restaurantName = (body.restaurantName || '').trim().slice(0, 140);
+      const contactPhone = (body.contactPhone || '').trim().slice(0, 30);
+      const deliveryAddress = (body.deliveryAddress || '').trim().slice(0, 300);
+      const deliveryNote = (body.deliveryNote || '').trim().slice(0, 300);
+      const gpsUrl = sanitizeSafeUrl(body.gpsUrl);
+      const bankSenderName = (body.bankSenderName || '').trim().slice(0, 120);
+      const paymentMethod = body.paymentMethod;
+
+      if (!restaurantName || restaurantName.length < 2) {
+        sendJson(res, 400, { success: false, error: 'يرجى إدخال اسم المطعم أو المطبخ.' });
+        return true;
+      }
+      if (!isValidSaudiPhone(contactPhone)) {
+        sendJson(res, 400, { success: false, error: 'يرجى إدخال رقم جوال سعودي صحيح.' });
+        return true;
+      }
+      if (!deliveryAddress || deliveryAddress.length < 4) {
+        sendJson(res, 400, { success: false, error: 'يرجى إدخال عنوان التوصيل التفصيلي.' });
+        return true;
+      }
+      if (!paymentMethod || !['cod', 'bank_transfer', 'monthly_tab'].includes(paymentMethod)) {
+        sendJson(res, 400, { success: false, error: 'طريقة الدفع غير صالحة.' });
+        return true;
+      }
+
+      // Server-side price, MOQ, stock, delivery fee, and ZATCA VAT calculation
+      const calc = calculateAuthoritativeOrder(body.items || [], db.products, db.config);
+      if (!calc.valid) {
+        sendJson(res, 400, { success: false, error: calc.errorAr || 'بيانات الطلب غير صالحة.' });
+        return true;
+      }
+
+      // Monthly tab eligibility & credit limit validation on server
+      let creditAccount: CreditAccount | undefined;
+      if (paymentMethod === 'monthly_tab') {
+        const normPhone = normalizePhoneKey(contactPhone);
+        creditAccount = db.creditAccounts.find(
+          (a) => a.active && normalizePhoneKey(a.contactPhone) === normPhone
+        );
+        if (!creditAccount) {
+          sendJson(res, 403, {
+            success: false,
+            error: 'خيار الآجل الشهري متاح فقط للمطاعم المعتمدة. يرجى اختيار الدفع عند الاستلام أو التحويل البنكي.',
+          });
+          return true;
+        }
+        const nextBalance = Math.round((creditAccount.currentBalance + calc.grandTotal) * 100) / 100;
+        if (nextBalance > creditAccount.creditLimit) {
+          const remaining = Math.max(0, creditAccount.creditLimit - creditAccount.currentBalance);
+          sendJson(res, 400, {
+            success: false,
+            error: `الطلب يتجاوز الحد الائتماني المتاح لحسابك (${remaining.toFixed(0)} ر.س متبقي).`,
+          });
+          return true;
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const cutoff = evaluateCutoffStatus(db.config, new Date());
+      const orderId = `ord-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const orderNumber = generateOrderNumber();
+
+      // Decrement product stock atomically
+      const qtyByProduct = new Map(calc.items.map((i) => [i.productId, i.quantity]));
+      db.products = db.products.map((p) => {
+        const orderedQty = qtyByProduct.get(p.id);
+        if (!orderedQty) return p;
+        const nextStock = Math.max(0, Math.round((p.stockQuantity - orderedQty) * 1000) / 1000);
+        return {
+          ...p,
+          stockQuantity: nextStock,
+          inStock: nextStock > 0 ? p.inStock : false,
+          updatedAt: nowIso,
+        };
+      });
+
+      // Charge credit account & append immutable ledger entry if monthly_tab
+      if (creditAccount) {
+        const nextBalance = Math.round((creditAccount.currentBalance + calc.grandTotal) * 100) / 100;
+        const ledgerEntry: CreditLedgerEntry = {
+          id: `led-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          accountId: creditAccount.id,
+          type: 'charge',
+          amount: calc.grandTotal,
+          balanceAfter: nextBalance,
+          orderId: orderNumber,
+          note: `طلب توريد #${orderNumber}`,
+          createdAt: nowIso,
+        };
+        creditAccount.currentBalance = nextBalance;
+        creditAccount.updatedAt = nowIso;
+        creditAccount.ledger = [ledgerEntry, ...(creditAccount.ledger || [])];
+      }
+
+      const newOrder: B2BOrder = {
+        id: orderId,
+        orderNumber,
+        restaurantName,
+        contactPhone,
+        deliveryAddress,
+        ...(gpsUrl ? { gpsUrl } : {}),
+        ...(deliveryNote ? { deliveryNote } : {}),
+        paymentMethod,
+        paymentStatus: paymentMethod === 'monthly_tab' ? 'on_tab' : 'unpaid',
+        status: 'new',
+        items: calc.items,
+        itemsSummary: calc.itemsSummary,
+        subtotal: calc.subtotal,
+        deliveryFee: calc.deliveryFee,
+        vatAmount: calc.vatAmount,
+        grandTotal: calc.grandTotal,
+        cutoffBatchDate: cutoff.targetDeliveryDate,
+        ...(creditAccount ? { creditAccountId: creditAccount.id } : {}),
+        ...(bankSenderName ? { bankSenderName } : {}),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      db.orders = [newOrder, ...db.orders].slice(0, 500);
+      await persistDb(db);
+
+      sendJson(res, 200, { success: true, order: newOrder });
+      return true;
+    } catch (err) {
+      sendJson(res, 400, {
+        success: false,
+        error: err instanceof Error ? err.message : 'تعذر تسجيل الطلب.',
+      });
+      return true;
+    }
+  }
+
+  // =========================================================================
+  // ADMIN AUTH ROUTES
+  // =========================================================================
+
+  if (pathname === '/api/tawrida/admin/auth-status' && method === 'GET') {
+    const db = readDb();
+    sendJson(res, 200, {
+      hasEnvPasscode: Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim()),
+      hasClaimedPasscode: Boolean(db.adminCredential?.hash),
+      ownerEmail: OWNER_ADMIN_EMAIL,
+    });
+    return true;
+  }
+
+  if (pathname === '/api/tawrida/admin/claim-passcode' && method === 'POST') {
+    try {
+      const db = readDb();
+      if (process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim()) {
+        sendJson(res, 403, { success: false, error: 'تم تعيين كلمة مرور الإدارة عبر إعدادات الخادم.' });
+        return true;
+      }
+      if (db.adminCredential?.hash) {
+        sendJson(res, 403, { success: false, error: 'تم إعداد رمز الدخول مسبقاً. يرجى تسجيل الدخول.' });
+        return true;
+      }
+      const body = JSON.parse((await readBody(req)) || '{}') as { passcode?: string };
+      const passcode = (body.passcode || '').trim();
+      if (passcode.length < 6 || passcode.length > 64) {
+        sendJson(res, 400, { success: false, error: 'يجب أن يكون الرمز السري 6 أحرف أو أرقام على الأقل.' });
+        return true;
+      }
+      const salt = crypto.randomBytes(16).toString('hex');
+      db.adminCredential = {
+        salt,
+        hash: hashPasscode(passcode, salt),
+        claimedAt: new Date().toISOString(),
+      };
+      await persistDb(db);
+      const token = issueAdminBearerToken('owner_passcode');
+      sendJson(res, 200, { success: true, token });
+      return true;
+    } catch {
+      sendJson(res, 400, { success: false, error: 'تعذر حفظ رمز الدخول.' });
+      return true;
+    }
+  }
+
+  if (pathname === '/api/tawrida/admin/login' && method === 'POST') {
+    try {
+      const body = JSON.parse((await readBody(req)) || '{}') as {
+        passcode?: string;
+        firebaseIdToken?: string;
+      };
+
+      // Path A: Firebase Google Auth ID Token verification
+      if (body.firebaseIdToken) {
+        const validOwner = await verifyFirebaseOwnerIdToken(body.firebaseIdToken);
+        if (!validOwner) {
+          sendJson(res, 403, {
+            success: false,
+            error: `هذا الحساب غير مصرح له بالدخول. يرجى تسجيل الدخول بحساب المالك (${OWNER_ADMIN_EMAIL}).`,
+          });
+          return true;
+        }
+        const token = issueAdminBearerToken(OWNER_ADMIN_EMAIL);
+        sendJson(res, 200, { success: true, token });
+        return true;
+      }
+
+      // Path B: Server-verified owner passcode (ENV overrides claimed hash)
+      const passcode = (body.passcode || '').trim();
+      if (!passcode) {
+        sendJson(res, 400, { success: false, error: 'يرجى إدخال رمز الدخول.' });
+        return true;
+      }
+
+      const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+      if (envPasscode) {
+        if (!timingSafeStringEqual(passcode, envPasscode)) {
+          sendJson(res, 401, { success: false, error: 'رمز الدخول غير صحيح.' });
+          return true;
+        }
+        sendJson(res, 200, { success: true, token: issueAdminBearerToken('env_owner') });
+        return true;
+      }
+
+      const db = readDb();
+      if (!db.adminCredential?.hash) {
+        sendJson(res, 400, { success: false, error: 'لم يتم إعداد رمز الدخول بعد.' });
+        return true;
+      }
+
+      if (!verifyScryptPasscode(passcode, db.adminCredential)) {
+        sendJson(res, 401, { success: false, error: 'رمز الدخول غير صحيح.' });
+        return true;
+      }
+
+      sendJson(res, 200, { success: true, token: issueAdminBearerToken('claimed_owner') });
+      return true;
+    } catch {
+      sendJson(res, 400, { success: false, error: 'فشل التحقق من تسجيل الدخول.' });
+      return true;
+    }
+  }
+
+  // =========================================================================
+  // PROTECTED ADMIN ENDPOINTS (Require valid Bearer token)
+  // =========================================================================
+  if (pathname.startsWith('/api/tawrida/admin/')) {
+    if (!verifyAdminBearerToken(req)) {
+      sendJson(res, 401, { success: false, error: 'غير مصرح — يرجى تسجيل الدخول كمدير.' });
+      return true;
+    }
+
+    const db = readDb();
+
+    // GET /api/tawrida/admin/state
+    if (pathname === '/api/tawrida/admin/state' && method === 'GET') {
+      sendJson(res, 200, {
+        config: db.config,
+        products: db.products,
+        orders: db.orders,
+        creditAccounts: db.creditAccounts,
+      });
+      return true;
+    }
+
+    // PUT /api/tawrida/admin/config
+    if (pathname === '/api/tawrida/admin/config' && method === 'PUT') {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as Partial<StoreConfig>;
+        const cutoffTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(body.cutoffTime || '')
+          ? body.cutoffTime!
+          : db.config.cutoffTime;
+        const deliveryTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(body.deliveryTime || '')
+          ? body.deliveryTime!
+          : db.config.deliveryTime;
+
+        db.config = {
+          ...db.config,
+          storeNameAr: (body.storeNameAr || db.config.storeNameAr).trim().slice(0, 120),
+          storeNameEn: (body.storeNameEn || db.config.storeNameEn).trim().slice(0, 120),
+          cutoffTime,
+          deliveryTime,
+          bannerNoticeAr: (body.bannerNoticeAr ?? db.config.bannerNoticeAr).trim().slice(0, 240),
+          bannerNoticeEn: (body.bannerNoticeEn ?? db.config.bannerNoticeEn).trim().slice(0, 240),
+          whatsappNumber: (body.whatsappNumber || db.config.whatsappNumber).trim().slice(0, 24),
+          supportPhone: (body.supportPhone ?? db.config.supportPhone).trim().slice(0, 24),
+          cityAr: (body.cityAr ?? db.config.cityAr).trim().slice(0, 80),
+          cityEn: (body.cityEn ?? db.config.cityEn).trim().slice(0, 80),
+          vatNumber: (body.vatNumber ?? db.config.vatNumber).trim().slice(0, 20),
+          commercialRegister: (body.commercialRegister ?? db.config.commercialRegister).trim().slice(0, 30),
+          zatcaComplianceType:
+            body.zatcaComplianceType === 'non_registered' ? 'non_registered' : 'phase_1',
+          pricesIncludeVat: body.pricesIncludeVat ?? db.config.pricesIncludeVat,
+          vatRate: typeof body.vatRate === 'number' && body.vatRate >= 0 && body.vatRate <= 1 ? body.vatRate : 0.15,
+          bankName: (body.bankName ?? db.config.bankName).trim().slice(0, 100),
+          bankIban: (body.bankIban ?? db.config.bankIban).trim().slice(0, 40),
+          bankAccountHolder: (body.bankAccountHolder ?? db.config.bankAccountHolder).trim().slice(0, 120),
+          freeDeliveryThreshold: Math.max(0, Number(body.freeDeliveryThreshold ?? db.config.freeDeliveryThreshold) || 0),
+          deliveryFee: Math.max(0, Number(body.deliveryFee ?? db.config.deliveryFee) || 0),
+          isAcceptingOrders:
+            typeof body.isAcceptingOrders === 'boolean'
+              ? body.isAcceptingOrders
+              : db.config.isAcceptingOrders,
+          closedMessageAr: (body.closedMessageAr ?? db.config.closedMessageAr).trim().slice(0, 240),
+          closedMessageEn: (body.closedMessageEn ?? db.config.closedMessageEn).trim().slice(0, 240),
+          ...(Array.isArray(body.customCategories)
+            ? {
+                customCategories: body.customCategories
+                  .slice(0, 30)
+                  .map((c: Partial<CatalogCategory>) => {
+                    const id = slugifyCategoryId(c.id || c.en || c.ar || '');
+                    return {
+                      id,
+                      ar: (c.ar || c.en || id).trim().slice(0, 60),
+                      en: (c.en || c.ar || id).trim().slice(0, 60),
+                      ...(c.phaseAr ? { phaseAr: c.phaseAr.trim().slice(0, 60) } : {}),
+                      ...(c.phaseEn ? { phaseEn: c.phaseEn.trim().slice(0, 60) } : {}),
+                    };
+                  })
+                  .filter((c) => c.id && c.ar),
+              }
+            : db.config.customCategories
+              ? { customCategories: db.config.customCategories }
+              : {}),
+          updatedAt: new Date().toISOString(),
+        };
+
+        await persistDb(db);
+        sendJson(res, 200, { success: true, config: db.config });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر تحديث الإعدادات.' });
+        return true;
+      }
+    }
+
+    // POST /api/tawrida/admin/products (Upsert product)
+    if (pathname === '/api/tawrida/admin/products' && method === 'POST') {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as Partial<WholesaleProduct>;
+        const nameAr = (body.nameAr || '').trim().slice(0, 160);
+        const nameEn = (body.nameEn || nameAr).trim().slice(0, 160);
+        const price = Number(body.price);
+        if (!nameAr || !Number.isFinite(price) || price < 0) {
+          sendJson(res, 400, { success: false, error: 'اسم الصنف والسعر الصحيح مطلوبان.' });
+          return true;
+        }
+        const unit =
+          body.unit && body.unit in WHOLESALE_UNITS ? body.unit : 'carton';
+        const rawCategory = (body.category || 'disposables').trim();
+        const category = /^[a-zA-Z0-9_\-]+$/.test(rawCategory)
+          ? rawCategory.slice(0, 64)
+          : slugifyCategoryId(rawCategory);
+        const id =
+          body.id && /^[a-zA-Z0-9_\-]+$/.test(body.id)
+            ? body.id
+            : `tw-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+        const sku = (body.sku || id.toUpperCase()).trim().slice(0, 64);
+        const stockQuantity = Math.max(0, Number(body.stockQuantity) || 0);
+        const salePrice =
+          typeof body.salePrice === 'number' && body.salePrice > 0 && body.salePrice < price
+            ? body.salePrice
+            : undefined;
+        const costPrice =
+          typeof body.costPrice === 'number' && Number.isFinite(body.costPrice) && body.costPrice >= 0
+            ? Math.round(body.costPrice * 100) / 100
+            : undefined;
+        const bulkTiers = sanitizeBulkTiers(body.bulkTiers);
+
+        const product: WholesaleProduct = {
+          id,
+          sku,
+          nameAr,
+          nameEn,
+          category,
+          subCategory: (body.subCategory || '').trim().slice(0, 80) || undefined,
+          unit,
+          unitLabelAr: (body.unitLabelAr || WHOLESALE_UNITS[unit].ar).trim().slice(0, 40),
+          unitLabelEn: (body.unitLabelEn || WHOLESALE_UNITS[unit].en).trim().slice(0, 40),
+          packSpecsAr: (body.packSpecsAr || '').trim().slice(0, 140),
+          packSpecsEn: (body.packSpecsEn || '').trim().slice(0, 140),
+          price: Math.round(price * 100) / 100,
+          ...(salePrice !== undefined ? { salePrice: Math.round(salePrice * 100) / 100 } : {}),
+          ...(costPrice !== undefined ? { costPrice } : {}),
+          ...(bulkTiers.length > 0 ? { bulkTiers } : {}),
+          moq: Math.max(1, Number(body.moq) || 1),
+          step: Math.max(1, Number(body.step) || 1),
+          stockQuantity,
+          inStock: body.inStock !== undefined ? Boolean(body.inStock) && stockQuantity > 0 : stockQuantity > 0,
+          active: body.active !== undefined ? Boolean(body.active) : true,
+          featured: Boolean(body.featured),
+          imageUrl: (body.imageUrl || '/images/catalog/takeaway-packaging.jpg').trim().slice(0, 500),
+          updatedAt: new Date().toISOString(),
+        };
+
+        const idx = db.products.findIndex((p) => p.id === product.id);
+        if (idx >= 0) {
+          db.products[idx] = product;
+        } else {
+          db.products = [product, ...db.products];
+        }
+        await persistDb(db);
+        sendJson(res, 200, { success: true, product, products: db.products });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر حفظ الصنف.' });
+        return true;
+      }
+    }
+
+    // POST /api/tawrida/admin/products/bulk (Bulk CSV import merge)
+    if (pathname === '/api/tawrida/admin/products/bulk' && method === 'POST') {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as {
+          products?: WholesaleProduct[];
+        };
+        const incoming = Array.isArray(body.products) ? body.products : [];
+        if (incoming.length === 0) {
+          sendJson(res, 400, { success: false, error: 'لا توجد أصناف صالحة للاستيراد.' });
+          return true;
+        }
+
+        const nowIso = new Date().toISOString();
+        const bySku = new Map(db.products.map((p) => [p.sku.toLowerCase(), p]));
+        let importedCount = 0;
+
+        for (const item of incoming.slice(0, 300)) {
+          if (!item.nameAr || !Number.isFinite(Number(item.price))) continue;
+          const unit = item.unit && item.unit in WHOLESALE_UNITS ? item.unit : 'carton';
+          const rawCat = (item.category || 'disposables').trim();
+          const category = /^[a-zA-Z0-9_\-]+$/.test(rawCat)
+            ? rawCat.slice(0, 64)
+            : slugifyCategoryId(rawCat);
+          const existing = item.sku ? bySku.get(item.sku.toLowerCase()) : undefined;
+          const stockQuantity = Math.max(0, Number(item.stockQuantity) || 0);
+          const costPrice =
+            typeof item.costPrice === 'number' && Number.isFinite(item.costPrice) && item.costPrice >= 0
+              ? Math.round(item.costPrice * 100) / 100
+              : existing?.costPrice;
+          const bulkTiers = sanitizeBulkTiers(item.bulkTiers ?? existing?.bulkTiers);
+          const merged: WholesaleProduct = {
+            id: existing?.id || `tw-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            sku: (item.sku || existing?.sku || `TW-${Date.now().toString().slice(-4)}`).trim().slice(0, 64),
+            nameAr: item.nameAr.trim().slice(0, 160),
+            nameEn: (item.nameEn || item.nameAr).trim().slice(0, 160),
+            category,
+            unit,
+            unitLabelAr: WHOLESALE_UNITS[unit].ar,
+            unitLabelEn: WHOLESALE_UNITS[unit].en,
+            packSpecsAr: (item.packSpecsAr || existing?.packSpecsAr || '').trim().slice(0, 140),
+            packSpecsEn: (item.packSpecsEn || existing?.packSpecsEn || '').trim().slice(0, 140),
+            price: Math.max(0, Number(item.price)),
+            salePrice:
+              item.salePrice && item.salePrice > 0 && item.salePrice < Number(item.price)
+                ? Number(item.salePrice)
+                : undefined,
+            ...(costPrice !== undefined ? { costPrice } : {}),
+            ...(bulkTiers.length > 0 ? { bulkTiers } : {}),
+            moq: Math.max(1, Number(item.moq) || 1),
+            step: 1,
+            stockQuantity,
+            inStock: stockQuantity > 0,
+            active: item.active !== false,
+            featured: Boolean(item.featured),
+            imageUrl:
+              (item.imageUrl || existing?.imageUrl || '/images/catalog/takeaway-packaging.jpg').slice(0, 500),
+            updatedAt: nowIso,
+          };
+          bySku.set(merged.sku.toLowerCase(), merged);
+          importedCount++;
+        }
+
+        db.products = Array.from(bySku.values());
+        await persistDb(db);
+        sendJson(res, 200, { success: true, importedCount, products: db.products });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر استيراد ملف الكتالوج.' });
+        return true;
+      }
+    }
+
+    // DELETE /api/tawrida/admin/products/:id
+    if (pathname.startsWith('/api/tawrida/admin/products/') && method === 'DELETE') {
+      const productId = decodeURIComponent(pathname.slice('/api/tawrida/admin/products/'.length));
+      db.products = db.products.filter((p) => p.id !== productId);
+      await persistDb(db);
+      sendJson(res, 200, { success: true, products: db.products });
+      return true;
+    }
+
+    // PATCH /api/tawrida/admin/orders/:id/items (5 AM short-ship / quantity & price adjustment + ZATCA recalculation)
+    if (
+      pathname.startsWith('/api/tawrida/admin/orders/') &&
+      pathname.endsWith('/items') &&
+      method === 'PATCH'
+    ) {
+      try {
+        const orderId = decodeURIComponent(
+          pathname
+            .slice('/api/tawrida/admin/orders/'.length)
+            .slice(0, -'/items'.length)
+        );
+        const idx = db.orders.findIndex((o) => o.id === orderId);
+        if (idx < 0) {
+          sendJson(res, 404, { success: false, error: 'الطلب غير موجود.' });
+          return true;
+        }
+        const existing = db.orders[idx];
+        if (existing.status === 'cancelled') {
+          sendJson(res, 400, { success: false, error: 'لا يمكن تعديل طلب ملغي.' });
+          return true;
+        }
+
+        const body = JSON.parse((await readBody(req)) || '{}') as {
+          items?: AdjustedOrderItemInput[];
+          adjustmentNote?: string;
+        };
+
+        const recalc = recalculateAdjustedOrder(
+          existing,
+          body.items || [],
+          db.config,
+          body.adjustmentNote
+        );
+
+        if (!recalc.valid || !recalc.updatedOrder) {
+          sendJson(res, 400, {
+            success: false,
+            error: recalc.errorAr || 'تعذر إعادة احتساب الطلب.',
+          });
+          return true;
+        }
+
+        const nowIso = recalc.updatedOrder.updatedAt;
+
+        // Reconcile warehouse stock deltas
+        if (recalc.stockDeltas.length > 0) {
+          const deltaMap = new Map(recalc.stockDeltas.map((d) => [d.productId, d.delta]));
+          db.products = db.products.map((p) => {
+            const delta = deltaMap.get(p.id);
+            if (!delta) return p;
+            const nextStock = Math.max(0, Math.round((p.stockQuantity + delta) * 1000) / 1000);
+            return {
+              ...p,
+              stockQuantity: nextStock,
+              inStock: nextStock > 0,
+              updatedAt: nowIso,
+            };
+          });
+        }
+
+        // Reconcile monthly tab balance if order is on_tab and grandTotal changed
+        if (existing.paymentStatus === 'on_tab' && recalc.creditDelta !== 0) {
+          const acc = existing.creditAccountId
+            ? db.creditAccounts.find((a) => a.id === existing.creditAccountId)
+            : db.creditAccounts.find(
+                (a) => normalizePhoneKey(a.contactPhone) === normalizePhoneKey(existing.contactPhone)
+              );
+          if (acc) {
+            const nextBalance = Math.max(
+              0,
+              Math.round((acc.currentBalance + recalc.creditDelta) * 100) / 100
+            );
+            const absDiff = Math.abs(recalc.creditDelta);
+            const ledgerEntry: CreditLedgerEntry = {
+              id: `led-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+              accountId: acc.id,
+              type: recalc.creditDelta > 0 ? 'charge' : 'payment',
+              amount: absDiff,
+              balanceAfter: nextBalance,
+              orderId: existing.orderNumber,
+              note:
+                recalc.creditDelta > 0
+                  ? `تعديل فاتورة الفجر #${existing.orderNumber} (زيادة)`
+                  : `تسوية نقص فاتورة الفجر #${existing.orderNumber}`,
+              createdAt: nowIso,
+            };
+            acc.currentBalance = nextBalance;
+            acc.updatedAt = nowIso;
+            acc.ledger = [ledgerEntry, ...(acc.ledger || [])];
+          }
+        }
+
+        db.orders[idx] = recalc.updatedOrder;
+        await persistDb(db);
+        sendJson(res, 200, {
+          success: true,
+          order: recalc.updatedOrder,
+          products: db.products,
+          creditAccounts: db.creditAccounts,
+        });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر حفظ تعديل الطلب.' });
+        return true;
+      }
+    }
+
+    // PATCH /api/tawrida/admin/orders/:id
+    if (pathname.startsWith('/api/tawrida/admin/orders/') && method === 'PATCH') {
+      try {
+        const orderId = decodeURIComponent(pathname.slice('/api/tawrida/admin/orders/'.length));
+        const body = JSON.parse((await readBody(req)) || '{}') as {
+          status?: B2BOrder['status'];
+          paymentStatus?: B2BOrder['paymentStatus'];
+          deliveryNote?: string;
+        };
+        const idx = db.orders.findIndex((o) => o.id === orderId);
+        if (idx < 0) {
+          sendJson(res, 404, { success: false, error: 'الطلب غير موجود.' });
+          return true;
+        }
+        const existing = db.orders[idx];
+        const validStatuses = ['new', 'preparing', 'out_for_delivery', 'delivered', 'cancelled'];
+        const validPay = ['unpaid', 'paid', 'on_tab'];
+        const updated: B2BOrder = {
+          ...existing,
+          status: body.status && validStatuses.includes(body.status) ? body.status : existing.status,
+          paymentStatus:
+            body.paymentStatus && validPay.includes(body.paymentStatus)
+              ? body.paymentStatus
+              : existing.paymentStatus,
+          deliveryNote:
+            body.deliveryNote !== undefined
+              ? body.deliveryNote.trim().slice(0, 300)
+              : existing.deliveryNote,
+          updatedAt: new Date().toISOString(),
+        };
+        db.orders[idx] = updated;
+        await persistDb(db);
+        sendJson(res, 200, { success: true, order: updated });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر تحديث حالة الطلب.' });
+        return true;
+      }
+    }
+
+    // POST /api/tawrida/admin/credit-accounts
+    if (pathname === '/api/tawrida/admin/credit-accounts' && method === 'POST') {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as {
+          id?: string;
+          restaurantName?: string;
+          contactPhone?: string;
+          creditLimit?: number;
+          active?: boolean;
+          notes?: string;
+        };
+        const restaurantName = (body.restaurantName || '').trim().slice(0, 140);
+        const contactPhone = (body.contactPhone || '').trim().slice(0, 30);
+        const normalizedPhone = normalizePhoneKey(contactPhone);
+        const creditLimit = Math.max(0, Number(body.creditLimit) || 0);
+
+        if (!restaurantName || !isValidSaudiPhone(contactPhone)) {
+          sendJson(res, 400, { success: false, error: 'اسم المطعم ورقم الجوال الصحيح مطلوبان.' });
+          return true;
+        }
+
+        const nowIso = new Date().toISOString();
+        const existingIdx = body.id
+          ? db.creditAccounts.findIndex((a) => a.id === body.id)
+          : db.creditAccounts.findIndex((a) => a.normalizedPhone === normalizedPhone);
+
+        let saved: CreditAccount;
+        if (existingIdx >= 0) {
+          saved = {
+            ...db.creditAccounts[existingIdx],
+            restaurantName,
+            contactPhone,
+            normalizedPhone,
+            creditLimit,
+            active: body.active !== undefined ? Boolean(body.active) : true,
+            notes: (body.notes ?? db.creditAccounts[existingIdx].notes ?? '').trim().slice(0, 300),
+            updatedAt: nowIso,
+          };
+          db.creditAccounts[existingIdx] = saved;
+        } else {
+          saved = {
+            id: `acc-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            restaurantName,
+            contactPhone,
+            normalizedPhone,
+            creditLimit,
+            currentBalance: 0,
+            active: body.active !== undefined ? Boolean(body.active) : true,
+            notes: (body.notes || '').trim().slice(0, 300),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            ledger: [],
+          };
+          db.creditAccounts = [saved, ...db.creditAccounts];
+        }
+
+        await persistDb(db);
+        sendJson(res, 200, { success: true, account: saved, creditAccounts: db.creditAccounts });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر حفظ حساب الآجل.' });
+        return true;
+      }
+    }
+
+    // POST /api/tawrida/admin/credit-accounts/:id/payment
+    if (
+      pathname.startsWith('/api/tawrida/admin/credit-accounts/') &&
+      pathname.endsWith('/payment') &&
+      method === 'POST'
+    ) {
+      try {
+        const accountId = decodeURIComponent(
+          pathname
+            .slice('/api/tawrida/admin/credit-accounts/'.length)
+            .slice(0, -'/payment'.length)
+        );
+        const body = JSON.parse((await readBody(req)) || '{}') as {
+          amount?: number;
+          note?: string;
+        };
+        const amount = Number(body.amount);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          sendJson(res, 400, { success: false, error: 'مبلغ السداد يجب أن يكون أكبر من صفر.' });
+          return true;
+        }
+        const acc = db.creditAccounts.find((a) => a.id === accountId);
+        if (!acc) {
+          sendJson(res, 404, { success: false, error: 'حساب المطعم غير موجود.' });
+          return true;
+        }
+
+        const nowIso = new Date().toISOString();
+        const nextBalance = Math.max(0, Math.round((acc.currentBalance - amount) * 100) / 100);
+        const entry: CreditLedgerEntry = {
+          id: `led-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          accountId: acc.id,
+          type: 'payment',
+          amount: Math.round(amount * 100) / 100,
+          balanceAfter: nextBalance,
+          note: (body.note || 'سداد دفعة من الرصيد').trim().slice(0, 300),
+          createdAt: nowIso,
+        };
+        acc.currentBalance = nextBalance;
+        acc.updatedAt = nowIso;
+        acc.ledger = [entry, ...(acc.ledger || [])];
+
+        await persistDb(db);
+        sendJson(res, 200, { success: true, account: acc, creditAccounts: db.creditAccounts });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر تسجيل السداد.' });
+        return true;
+      }
+    }
+  }
+
+  return false;
+}

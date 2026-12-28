@@ -1,0 +1,215 @@
+{
+  "entities": {
+    "storeConfig": {
+      "title": "StoreConfig",
+      "description": "Single-store Tawrida operational settings, daily order cutoff, delivery schedule, bank transfer info, and ZATCA tax settings.",
+      "type": "object",
+      "properties": {
+        "storeNameAr": { "type": "string", "maxLength": 120 },
+        "storeNameEn": { "type": "string", "maxLength": 120 },
+        "cutoffTime": { "type": "string", "maxLength": 10, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "deliveryTime": { "type": "string", "maxLength": 10, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "bannerNoticeAr": { "type": "string", "maxLength": 240 },
+        "bannerNoticeEn": { "type": "string", "maxLength": 240 },
+        "whatsappNumber": { "type": "string", "maxLength": 24 },
+        "supportPhone": { "type": "string", "maxLength": 24 },
+        "cityAr": { "type": "string", "maxLength": 80 },
+        "cityEn": { "type": "string", "maxLength": 80 },
+        "vatNumber": { "type": "string", "maxLength": 20 },
+        "commercialRegister": { "type": "string", "maxLength": 30 },
+        "zatcaComplianceType": { "type": "string", "enum": ["non_registered", "phase_1"] },
+        "pricesIncludeVat": { "type": "boolean" },
+        "vatRate": { "type": "number" },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "bankIban": { "type": "string", "maxLength": 40 },
+        "bankAccountHolder": { "type": "string", "maxLength": 120 },
+        "freeDeliveryThreshold": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "isAcceptingOrders": { "type": "boolean" },
+        "closedMessageAr": { "type": "string", "maxLength": 240 },
+        "closedMessageEn": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeNameAr",
+        "storeNameEn",
+        "cutoffTime",
+        "deliveryTime",
+        "bannerNoticeAr",
+        "bannerNoticeEn",
+        "whatsappNumber",
+        "isAcceptingOrders",
+        "updatedAt"
+      ]
+    },
+    "wholesaleProduct": {
+      "title": "WholesaleProduct",
+      "description": "B2B wholesale restaurant supply SKU with carton/crate/sack/pack/kilo unit specs and MOQ.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "maxLength": 64 },
+        "nameAr": { "type": "string", "maxLength": 160 },
+        "nameEn": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "enum": ["disposables", "cleaning", "produce"] },
+        "subCategory": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "enum": ["carton", "sack", "crate", "pack", "kg"] },
+        "unitLabelAr": { "type": "string", "maxLength": 40 },
+        "unitLabelEn": { "type": "string", "maxLength": 40 },
+        "packSpecsAr": { "type": "string", "maxLength": 140 },
+        "packSpecsEn": { "type": "string", "maxLength": 140 },
+        "price": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "moq": { "type": "number" },
+        "step": { "type": "number" },
+        "stockQuantity": { "type": "number" },
+        "inStock": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "sku",
+        "nameAr",
+        "nameEn",
+        "category",
+        "unit",
+        "price",
+        "moq",
+        "stockQuantity",
+        "inStock",
+        "active",
+        "updatedAt"
+      ]
+    },
+    "b2bOrder": {
+      "title": "B2BOrder",
+      "description": "Restaurant procurement order with wholesale line items, payment terms, and delivery routing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 32 },
+        "restaurantName": { "type": "string", "maxLength": 140 },
+        "contactPhone": { "type": "string", "maxLength": 30 },
+        "deliveryAddress": { "type": "string", "maxLength": 300 },
+        "gpsUrl": { "type": "string", "maxLength": 400 },
+        "deliveryNote": { "type": "string", "maxLength": 300 },
+        "paymentMethod": { "type": "string", "enum": ["cod", "bank_transfer", "monthly_tab"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "paid", "on_tab"] },
+        "status": { "type": "string", "enum": ["new", "preparing", "out_for_delivery", "delivered", "cancelled"] },
+        "items": { "type": "array" },
+        "itemsSummary": { "type": "string", "maxLength": 1000 },
+        "subtotal": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "vatAmount": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "cutoffBatchDate": { "type": "string", "maxLength": 20 },
+        "creditAccountId": { "type": "string", "maxLength": 128 },
+        "bankSenderName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "orderNumber",
+        "restaurantName",
+        "contactPhone",
+        "deliveryAddress",
+        "paymentMethod",
+        "paymentStatus",
+        "status",
+        "items",
+        "subtotal",
+        "deliveryFee",
+        "vatAmount",
+        "grandTotal",
+        "cutoffBatchDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "creditAccount": {
+      "title": "CreditAccount",
+      "description": "Approved monthly-tab (آجل شهري) restaurant credit account managed exclusively by admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "restaurantName": { "type": "string", "maxLength": 140 },
+        "contactPhone": { "type": "string", "maxLength": 30 },
+        "normalizedPhone": { "type": "string", "maxLength": 20 },
+        "creditLimit": { "type": "number" },
+        "currentBalance": { "type": "number" },
+        "active": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "restaurantName",
+        "contactPhone",
+        "normalizedPhone",
+        "creditLimit",
+        "currentBalance",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "creditLedgerEntry": {
+      "title": "CreditLedgerEntry",
+      "description": "Immutable charge or repayment entry inside a restaurant credit account ledger.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["charge", "payment"] },
+        "amount": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "accountId", "type", "amount", "balanceAfter", "createdAt"]
+    },
+    "adminUser": {
+      "title": "AdminUser",
+      "description": "Authorized store owner admin document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "role": { "type": "string", "enum": ["owner"] }
+      },
+      "required": ["uid", "email", "role"]
+    }
+  },
+  "firestore": {
+    "/config/{configId}": {
+      "schema": "storeConfig",
+      "description": "Single-store configuration document (/config/store)"
+    },
+    "/products/{productId}": {
+      "schema": "wholesaleProduct",
+      "description": "Publicly readable wholesale product catalog; admin-only writes"
+    },
+    "/orders/{orderId}": {
+      "schema": "b2bOrder",
+      "description": "Restaurant procurement orders; validated creation, admin-only reads and updates"
+    },
+    "/creditAccounts/{accountId}": {
+      "schema": "creditAccount",
+      "description": "Approved monthly-tab restaurant credit accounts; strictly admin-only"
+    },
+    "/creditAccounts/{accountId}/ledger/{entryId}": {
+      "schema": "creditLedgerEntry",
+      "description": "Immutable credit charge and repayment ledger entries; strictly admin-only"
+    },
+    "/admins/{uid}": {
+      "schema": "adminUser",
+      "description": "Authorized owner admin registry; read-only for the admin"
+    }
+  }
+}

@@ -1,0 +1,514 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Phone, ShoppingBag } from 'lucide-react';
+import type {
+  B2BOrder,
+  CartEntry,
+  Lang,
+  RestaurantProfile,
+  StoreConfig,
+  WholesaleProduct,
+} from './types/tawrida';
+import { DEFAULT_STORE_CONFIG } from './data/tawridaDefaults';
+import {
+  fetchLastOrderByPhone,
+  fetchOrderForInvoice,
+  getAdminSessionToken,
+} from './services/tawridaApi';
+import { TawridaStoreManager } from './services/tawridaStoreManager';
+import { formatSAR, getEffectivePrice } from './utils/tawridaLogic';
+import { CutoffBanner } from './components/tawrida/CutoffBanner';
+import { OfflineIndicator } from './components/tawrida/OfflineIndicator';
+import { TawridaHeader } from './components/tawrida/TawridaHeader';
+import {
+  RepeatLastOrderBar,
+  type RepeatableOrderSummary,
+} from './components/tawrida/RepeatLastOrderBar';
+import { WholesaleCatalog } from './components/tawrida/WholesaleCatalog';
+import { WholesaleCartDrawer } from './components/tawrida/WholesaleCartDrawer';
+import { WholesaleCheckoutModal } from './components/tawrida/WholesaleCheckoutModal';
+import { OrderConfirmationModal } from './components/tawrida/OrderConfirmationModal';
+import { TawridaInvoiceModal } from './components/tawrida/TawridaInvoiceModal';
+import { CustomerOrdersPortalModal } from './components/tawrida/CustomerOrdersPortalModal';
+import { AdminAuthGate } from './components/tawrida/admin/AdminAuthGate';
+import { AdminDashboard } from './components/tawrida/admin/AdminDashboard';
+
+const STORAGE_CART_KEY = 'tawrida_cart_v1';
+const STORAGE_PROFILE_KEY = 'tawrida_profile_v1';
+const STORAGE_LAST_ORDER_KEY = 'tawrida_last_order_v1';
+const STORAGE_LANG_KEY = 'tawrida_lang_v1';
+
+function readJsonStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const [route, setRoute] = useState<'store' | 'admin'>(() =>
+    window.location.pathname.startsWith('/admin') ? 'admin' : 'store'
+  );
+  const [adminAuthenticated, setAdminAuthenticated] = useState(() =>
+    Boolean(getAdminSessionToken())
+  );
+
+  const [lang, setLang] = useState<Lang>(() => {
+    const saved = readJsonStorage<string>(STORAGE_LANG_KEY, 'ar');
+    return saved === 'en' ? 'en' : 'ar';
+  });
+
+  const [config, setConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
+  const [products, setProducts] = useState<WholesaleProduct[]>([]);
+
+  const [cart, setCart] = useState<CartEntry[]>(() =>
+    readJsonStorage<CartEntry[]>(STORAGE_CART_KEY, [])
+  );
+  const [profile, setProfile] = useState<RestaurantProfile>(() =>
+    readJsonStorage<RestaurantProfile>(STORAGE_PROFILE_KEY, {
+      restaurantName: '',
+      contactPhone: '',
+      deliveryAddress: '',
+    })
+  );
+  const [lastOrder, setLastOrder] = useState<RepeatableOrderSummary | null>(() =>
+    readJsonStorage<RepeatableOrderSummary | null>(STORAGE_LAST_ORDER_KEY, null)
+  );
+
+  const [cartOpen, setCartOpen] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [portalOpen, setPortalOpen] = useState(false);
+  const [confirmedOrder, setConfirmedOrder] = useState<B2BOrder | null>(null);
+  const [invoiceOrder, setInvoiceOrder] = useState<B2BOrder | null>(null);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    try {
+      localStorage.setItem(STORAGE_LANG_KEY, JSON.stringify(lang));
+    } catch {
+      // ignore
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    const handlePop = () => {
+      setRoute(window.location.pathname.startsWith('/admin') ? 'admin' : 'store');
+    };
+    window.addEventListener('popstate', handlePop);
+    return () => window.removeEventListener('popstate', handlePop);
+  }, []);
+
+  // Subscribe to live Firestore + IndexedDB + Server storage
+  useEffect(() => {
+    const unsubscribe = TawridaStoreManager.subscribeStorefront({
+      onConfig: (nextConfig) => setConfig(nextConfig),
+      onProducts: (nextProducts) => setProducts(nextProducts),
+    });
+
+    const params = new URLSearchParams(window.location.search);
+    const invoiceParam = params.get('invoice');
+    if (invoiceParam) {
+      fetchOrderForInvoice(invoiceParam)
+        .then((res) => {
+          if (res.order) setInvoiceOrder(res.order);
+        })
+        .catch(() => {});
+    }
+
+    return () => unsubscribe();
+  }, []);
+
+  // Sync last order automatically by saved restaurant phone
+  useEffect(() => {
+    if (lastOrder || !profile.contactPhone) return;
+    fetchLastOrderByPhone(profile.contactPhone)
+      .then((res) => {
+        if (res.found && res.lastOrder) {
+          setLastOrder(res.lastOrder);
+          try {
+            localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(res.lastOrder));
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => {});
+  }, [lastOrder, profile.contactPhone]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_CART_KEY, JSON.stringify(cart));
+    } catch {
+      // ignore
+    }
+  }, [cart]);
+
+  const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+
+  const cartMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const entry of cart) {
+      map[entry.productId] = entry.quantity;
+    }
+    return map;
+  }, [cart]);
+
+  const cartTotals = useMemo(() => {
+    let count = 0;
+    let subtotal = 0;
+    for (const entry of cart) {
+      const p = productMap.get(entry.productId);
+      if (!p) continue;
+      count += entry.quantity;
+      subtotal += getEffectivePrice(p, entry.quantity) * entry.quantity;
+    }
+    return { count, subtotal: Math.round(subtotal * 100) / 100 };
+  }, [cart, productMap]);
+
+  const handleAddProduct = useCallback(
+    (productId: string) => {
+      const product = productMap.get(productId);
+      if (!product || !product.inStock || product.stockQuantity <= 0) return;
+      setCart((prev) => {
+        const existing = prev.find((c) => c.productId === productId);
+        if (existing) {
+          const nextQty = Math.min(product.stockQuantity, existing.quantity + 1);
+          return prev.map((c) => (c.productId === productId ? { ...c, quantity: nextQty } : c));
+        }
+        const initialQty = Math.min(product.stockQuantity, Math.max(1, product.moq));
+        return [...prev, { productId, quantity: initialQty }];
+      });
+    },
+    [productMap]
+  );
+
+  const handleChangeQty = useCallback(
+    (productId: string, nextQty: number) => {
+      setCart((prev) => {
+        if (nextQty <= 0) {
+          return prev.filter((c) => c.productId !== productId);
+        }
+        const product = productMap.get(productId);
+        const capped = product ? Math.min(product.stockQuantity, nextQty) : nextQty;
+        const exists = prev.some((c) => c.productId === productId);
+        if (!exists) return [...prev, { productId, quantity: capped }];
+        return prev.map((c) => (c.productId === productId ? { ...c, quantity: capped } : c));
+      });
+    },
+    [productMap]
+  );
+
+  const handleRepeatOrder = useCallback(
+    (summary: RepeatableOrderSummary) => {
+      const nextEntries: CartEntry[] = [];
+      for (const item of summary.items) {
+        const prod = productMap.get(item.productId);
+        if (!prod || !prod.active || !prod.inStock || prod.stockQuantity <= 0) continue;
+        const qty = Math.min(prod.stockQuantity, Math.max(prod.moq, item.quantity));
+        nextEntries.push({ productId: prod.id, quantity: qty });
+      }
+      if (nextEntries.length > 0) {
+        setCart(nextEntries);
+        setCartOpen(true);
+      }
+    },
+    [productMap]
+  );
+
+  const handleReorderFromPortal = useCallback(
+    (order: B2BOrder) => {
+      handleRepeatOrder({
+        orderNumber: order.orderNumber,
+        createdAt: order.createdAt,
+        grandTotal: order.grandTotal,
+        restaurantName: order.restaurantName,
+        items: order.items.map((i) => ({
+          productId: i.productId,
+          quantity: i.quantity,
+          nameAr: i.nameAr,
+          nameEn: i.nameEn,
+        })),
+      });
+    },
+    [handleRepeatOrder]
+  );
+
+  const handleLookupLastOrder = useCallback(
+    async (phone: string): Promise<RepeatableOrderSummary | null> => {
+      const res = await fetchLastOrderByPhone(phone);
+      if (res.found && res.lastOrder) {
+        setLastOrder(res.lastOrder);
+        try {
+          localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(res.lastOrder));
+        } catch {
+          // ignore
+        }
+        return res.lastOrder;
+      }
+      return null;
+    },
+    []
+  );
+
+  const handleSaveProfile = useCallback((nextProfile: RestaurantProfile) => {
+    setProfile(nextProfile);
+    try {
+      localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(nextProfile));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleOrderCreated = useCallback((order: B2BOrder) => {
+    setCheckoutOpen(false);
+    setCartOpen(false);
+    setCart([]);
+    setConfirmedOrder(order);
+
+    const summary: RepeatableOrderSummary = {
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      grandTotal: order.grandTotal,
+      restaurantName: order.restaurantName,
+      items: order.items.map((i) => ({
+        productId: i.productId,
+        quantity: i.quantity,
+        nameAr: i.nameAr,
+        nameEn: i.nameEn,
+      })),
+    };
+    setLastOrder(summary);
+    try {
+      localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(summary));
+    } catch {
+      // ignore
+    }
+
+    // Mirror order immediately to Firestore for live /admin onSnapshot reception
+    void TawridaStoreManager.mirrorOrderToFirestore(order);
+  }, []);
+
+  const navigateTo = (target: 'store' | 'admin') => {
+    const nextPath = target === 'admin' ? '/admin' : '/';
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setRoute(target);
+    window.scrollTo({ top: 0 });
+  };
+
+  const handlePublicDataChanged = useCallback(
+    (nextConfig: StoreConfig, nextProducts: WholesaleProduct[]) => {
+      setConfig(nextConfig);
+      setProducts(nextProducts);
+    },
+    []
+  );
+
+  const toggleLang = () => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'));
+
+  if (route === 'admin') {
+    if (!adminAuthenticated) {
+      return (
+        <AdminAuthGate
+          lang={lang}
+          onAuthenticated={() => setAdminAuthenticated(true)}
+          onBackToStore={() => navigateTo('store')}
+        />
+      );
+    }
+
+    return (
+      <>
+        <AdminDashboard
+          lang={lang}
+          onToggleLang={toggleLang}
+          onBackToStore={() => navigateTo('store')}
+          onSignedOut={() => setAdminAuthenticated(false)}
+          onOpenInvoice={(order) => setInvoiceOrder(order)}
+          onPublicDataChanged={handlePublicDataChanged}
+        />
+        <TawridaInvoiceModal
+          order={invoiceOrder}
+          config={config}
+          lang={lang}
+          onClose={() => setInvoiceOrder(null)}
+        />
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
+      <OfflineIndicator lang={lang} />
+      <CutoffBanner config={config} lang={lang} />
+      <TawridaHeader
+        lang={lang}
+        onToggleLang={toggleLang}
+        cartCount={cartTotals.count}
+        cartSubtotal={cartTotals.subtotal}
+        onOpenCart={() => setCartOpen(true)}
+        onOpenCustomerPortal={() => setPortalOpen(true)}
+        onNavigateAdmin={() => navigateTo('admin')}
+        onNavigateHome={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+      />
+
+      <main className="max-w-7xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-4 sm:space-y-5 flex-1 pb-24 sm:pb-10">
+        {/* Compact B2B Store Heading */}
+        <div className="flex flex-wrap items-end justify-between gap-2 px-1">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[#0F2942] tracking-tight">
+              {lang === 'ar'
+                ? 'طلب مستلزمات المطاعم بالجملة'
+                : 'Wholesale Restaurant Supply'}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+              {lang === 'ar'
+                ? `${config.cityAr} · توصيل صباحي مباشر · فوترة ZATCA`
+                : `${config.cityEn} · Direct morning delivery · ZATCA invoicing`}
+            </p>
+          </div>
+          {config.supportPhone && (
+            <a
+              href={`tel:${config.supportPhone}`}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F2942] hover:text-[#059669] tabular-nums"
+            >
+              <Phone className="w-3.5 h-3.5 text-[#059669]" />
+              <span dir="ltr">{config.supportPhone}</span>
+            </a>
+          )}
+        </div>
+
+        {/* Pinned 1-Tap Repeat Last Order */}
+        <RepeatLastOrderBar
+          lang={lang}
+          lastOrder={lastOrder}
+          savedPhone={profile.contactPhone}
+          onRepeatOrder={handleRepeatOrder}
+          onLookupByPhone={handleLookupLastOrder}
+        />
+
+        {/* High-Performance Paginated Wholesale Catalog */}
+        <WholesaleCatalog
+          products={products}
+          config={config}
+          cartMap={cartMap}
+          lang={lang}
+          onAdd={handleAddProduct}
+          onChangeQty={handleChangeQty}
+          onNavigateAdmin={() => navigateTo('admin')}
+        />
+      </main>
+
+      {/* Mobile Floating Bottom Cart Bar */}
+      {cartTotals.count > 0 && !cartOpen && !checkoutOpen && (
+        <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 p-3 pb-safe bg-white/95 border-t border-slate-200 no-print">
+          <button
+            type="button"
+            onClick={() => setCartOpen(true)}
+            className="w-full py-3 px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-bold text-sm flex items-center justify-between cursor-pointer min-h-[48px]"
+            data-testid="mobile-cart-bar-btn"
+          >
+            <span className="inline-flex items-center gap-2">
+              <ShoppingBag className="w-4 h-4" />
+              <span className="tabular-nums">
+                {lang === 'ar'
+                  ? `عرض السلة (${cartTotals.count} وحدة)`
+                  : `View Cart (${cartTotals.count} units)`}
+              </span>
+            </span>
+            <span className="font-extrabold tabular-nums">
+              {formatSAR(cartTotals.subtotal, lang)}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Clean Compact Footer */}
+      <footer className="border-t border-slate-200 bg-white py-5 px-4 text-center text-xs text-slate-500 no-print">
+        <p className="font-semibold text-[#0F2942]">
+          {lang === 'ar' ? config.storeNameAr : config.storeNameEn} ·{' '}
+          {lang === 'ar' ? config.cityAr : config.cityEn}
+        </p>
+        {(config.commercialRegister || config.vatNumber) && (
+          <p className="mt-1 tabular-nums">
+            {config.commercialRegister
+              ? lang === 'ar'
+                ? `السجل التجاري: ${config.commercialRegister}`
+                : `CR: ${config.commercialRegister}`
+              : ''}
+            {config.commercialRegister && config.vatNumber ? ' · ' : ''}
+            {config.vatNumber
+              ? lang === 'ar'
+                ? `الرقم الضريبي: ${config.vatNumber}`
+                : `VAT: ${config.vatNumber}`
+              : ''}
+          </p>
+        )}
+      </footer>
+
+      {/* Modals & Drawers */}
+      <WholesaleCartDrawer
+        open={cartOpen}
+        onClose={() => setCartOpen(false)}
+        lang={lang}
+        cart={cart}
+        products={products}
+        config={config}
+        onChangeQty={handleChangeQty}
+        onClearCart={() => setCart([])}
+        onProceedCheckout={() => {
+          setCartOpen(false);
+          setCheckoutOpen(true);
+        }}
+      />
+
+      <WholesaleCheckoutModal
+        open={checkoutOpen}
+        onClose={() => setCheckoutOpen(false)}
+        lang={lang}
+        cart={cart}
+        products={products}
+        config={config}
+        initialProfile={profile}
+        onSaveProfile={handleSaveProfile}
+        onOrderCreated={handleOrderCreated}
+      />
+
+      <OrderConfirmationModal
+        order={confirmedOrder}
+        config={config}
+        lang={lang}
+        onClose={() => setConfirmedOrder(null)}
+        onOpenInvoice={(order) => {
+          setConfirmedOrder(null);
+          setInvoiceOrder(order);
+        }}
+      />
+
+      <CustomerOrdersPortalModal
+        open={portalOpen}
+        onClose={() => setPortalOpen(false)}
+        lang={lang}
+        savedPhone={profile.contactPhone}
+        onOpenInvoice={(order) => setInvoiceOrder(order)}
+        onReorderOrder={handleReorderFromPortal}
+      />
+
+      <TawridaInvoiceModal
+        order={invoiceOrder}
+        config={config}
+        lang={lang}
+        onClose={() => {
+          setInvoiceOrder(null);
+          if (window.location.search.includes('invoice=')) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }}
+      />
+    </div>
+  );
+}
