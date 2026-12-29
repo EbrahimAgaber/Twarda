@@ -1,7 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { BookOpenCheck, Plus, Banknote, ChevronDown, ChevronUp } from 'lucide-react';
+import {
+  BookOpenCheck,
+  Plus,
+  Banknote,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Check,
+  QrCode,
+} from 'lucide-react';
 import type { CreditAccount, Lang } from '../../../types/tawrida';
 import { formatSAR } from '../../../utils/tawridaLogic';
+import type { QrPrintTarget } from './StoreQrPrintModal';
 
 interface AdminCreditLedgerTabProps {
   accounts: CreditAccount[];
@@ -13,8 +23,10 @@ interface AdminCreditLedgerTabProps {
     creditLimit: number;
     active: boolean;
     notes?: string;
+    regenerateVipToken?: boolean;
   }) => Promise<void>;
   onRecordPayment: (accountId: string, payload: { amount: number; note?: string }) => Promise<void>;
+  onOpenQrPrint?: (target: QrPrintTarget) => void;
 }
 
 export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
@@ -22,16 +34,21 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
   lang,
   onUpsertAccount,
   onRecordPayment,
+  onOpenQrPrint,
 }) => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [restaurantName, setRestaurantName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
-  const [creditLimit, setCreditLimit] = useState('5000');
+  const [creditLimit, setCreditLimit] = useState('1000');
   const [notes, setNotes] = useState('');
 
   const [paymentDrafts, setPaymentDrafts] = useState<Record<string, { amount: string; note: string }>>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const storeOrigin =
+    typeof window !== 'undefined' ? window.location.origin : 'https://tawrida.cloud.run';
 
   const totalOutstanding = useMemo(
     () => accounts.reduce((sum, a) => sum + (a.currentBalance || 0), 0),
@@ -46,17 +63,28 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
       await onUpsertAccount({
         restaurantName: restaurantName.trim(),
         contactPhone: contactPhone.trim(),
-        creditLimit: Math.max(500, Number(creditLimit) || 5000),
+        creditLimit: Math.max(100, Number(creditLimit) || 1000),
         active: true,
         notes: notes.trim() || undefined,
       });
       setRestaurantName('');
       setContactPhone('');
-      setCreditLimit('5000');
+      setCreditLimit('1000');
       setNotes('');
       setShowAddForm(false);
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleCopyVipLink = async (acc: CreditAccount) => {
+    if (!acc.vipToken) return;
+    try {
+      await navigator.clipboard.writeText(`${storeOrigin}/?vip=${encodeURIComponent(acc.vipToken)}`);
+      setCopiedId(acc.id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === acc.id ? null : prev)), 2000);
+    } catch {
+      // ignore
     }
   };
 
@@ -86,14 +114,14 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
             <BookOpenCheck className="w-5 h-5 text-[#D97706]" />
             <span>
               {lang === 'ar'
-                ? 'دفتر الآجل الشهري (المطاعم المعتمدة فقط)'
-                : 'Approved Monthly-Tab Credit Ledger'}
+                ? 'دفتر الآجل الشهري (روابط VIP المعتمدة)'
+                : 'Approved VIP Monthly-Tab Credit Ledger'}
             </span>
           </h2>
           <p className="text-xs text-slate-500">
             {lang === 'ar'
-              ? 'متابعة أرصدة المطاعم المعتمدة وتسجيل دفعات السداد الشهرية.'
-              : 'Track unpaid balances for verified monthly-tab restaurants and log repayments.'}
+              ? 'متابعة أرصدة المطاعم المعتمدة ونسخ روابط VIP الخاصة بها وتسجيل دفعات السداد.'
+              : 'Track balances for VIP monthly-tab restaurants, copy VIP links, and log repayments.'}
           </p>
         </div>
 
@@ -150,7 +178,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
             <span className="font-bold text-slate-700">{lang === 'ar' ? 'سقف الائتمان (ر.س)' : 'Credit Limit (SAR)'}</span>
             <input
               type="number"
-              min="500"
+              min="100"
               step="100"
               required
               value={creditLimit}
@@ -177,7 +205,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
             disabled={busyId === 'new'}
             className="py-2.5 px-4 rounded-xl bg-[#0F2942] text-white text-xs sm:text-sm font-bold cursor-pointer min-h-[42px]"
           >
-            {lang === 'ar' ? 'حفظ واعتماد' : 'Save & Approve'}
+            {lang === 'ar' ? 'حفظ وإنشاء رابط VIP' : 'Save & Generate VIP Link'}
           </button>
         </form>
       )}
@@ -187,8 +215,8 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
         {accounts.length === 0 && (
           <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
             {lang === 'ar'
-              ? 'لا توجد مطاعم معتمدة للآجل الشهري حالياً. اضغط "اعتماد مطعم جديد" لإضافة أول حساب.'
-              : 'No approved monthly-tab restaurants yet. Click "Approve Restaurant" to add one.'}
+              ? 'لا توجد مطاعم معتمدة للآجل الشهري حالياً. اضغط "اعتماد مطعم جديد" أو أنشئ رابط VIP من الإعدادات.'
+              : 'No approved monthly-tab restaurants yet. Click "Approve Restaurant" or generate a VIP link in Settings.'}
           </div>
         )}
         {accounts.map((acc) => {
@@ -196,6 +224,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
           const isOverLimit = acc.creditLimit > 0 && acc.currentBalance > acc.creditLimit;
           const draft = paymentDrafts[acc.id] || { amount: '', note: '' };
           const isExpanded = expandedId === acc.id;
+          const vipUrl = acc.vipToken ? `${storeOrigin}/?vip=${encodeURIComponent(acc.vipToken)}` : '';
 
           return (
             <article
@@ -222,6 +251,47 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                       <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-extrabold">
                         {lang === 'ar' ? 'تجاوز الحد الائتماني' : 'Over Limit'}
                       </span>
+                    )}
+                    {vipUrl && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyVipLink(acc)}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-50 border border-amber-300 hover:bg-amber-100 text-[11px] font-bold text-amber-900 cursor-pointer"
+                      >
+                        {copiedId === acc.id ? (
+                          <Check className="w-3 h-3 text-[#059669]" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>
+                          {copiedId === acc.id
+                            ? lang === 'ar'
+                              ? 'تم نسخ رابط VIP'
+                              : 'VIP Link Copied'
+                            : lang === 'ar'
+                              ? 'نسخ رابط VIP'
+                              : 'Copy VIP Link'}
+                        </span>
+                      </button>
+                    )}
+                    {vipUrl && onOpenQrPrint && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenQrPrint({
+                            url: vipUrl,
+                            labelAr: `رابط VIP — ${acc.restaurantName}`,
+                            labelEn: `VIP Link — ${acc.restaurantName}`,
+                            vipRestaurantName: acc.restaurantName,
+                            vipCreditLimit: acc.creditLimit,
+                            initialFormat: 'a4',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-[#0F2942] cursor-pointer"
+                      >
+                        <QrCode className="w-3 h-3 text-[#059669]" />
+                        <span>QR</span>
+                      </button>
                     )}
                     <button
                       type="button"

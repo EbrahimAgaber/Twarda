@@ -38,6 +38,8 @@ interface WholesaleCheckoutModalProps {
   products: WholesaleProduct[];
   config: StoreConfig;
   initialProfile: RestaurantProfile;
+  vipToken: string | null;
+  vipCredit: CreditEligibilityResponse | null;
   onSaveProfile: (profile: RestaurantProfile) => void;
   onOrderCreated: (order: B2BOrder) => void;
 }
@@ -50,6 +52,8 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
   products,
   config,
   initialProfile,
+  vipToken,
+  vipCredit,
   onSaveProfile,
   onOrderCreated,
 }) => {
@@ -64,51 +68,58 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
   const [locatingGps, setLocatingGps] = useState(false);
   const [gpsMessage, setGpsMessage] = useState('');
   const [copiedIban, setCopiedIban] = useState(false);
-  const [creditInfo, setCreditInfo] = useState<CreditEligibilityResponse | null>(null);
-  const [checkingCredit, setCheckingCredit] = useState(false);
+  const [creditInfo, setCreditInfo] = useState<CreditEligibilityResponse | null>(vipCredit);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
+    setCreditInfo(vipCredit);
+  }, [vipCredit]);
+
+  useEffect(() => {
     if (open) {
-      setRestaurantName((prev) => prev || initialProfile.restaurantName || '');
-      setContactPhone((prev) => prev || initialProfile.contactPhone || '');
+      setRestaurantName((prev) => prev || initialProfile.restaurantName || vipCredit?.restaurantName || '');
+      setContactPhone((prev) => prev || initialProfile.contactPhone || vipCredit?.contactPhone || '');
       setDeliveryAddress((prev) => prev || initialProfile.deliveryAddress || '');
       setGpsUrl((prev) => prev || initialProfile.gpsUrl || '');
       setDeliveryNote((prev) => prev || initialProfile.deliveryNote || '');
       setErrorMsg('');
     }
-  }, [open, initialProfile]);
+  }, [open, initialProfile, vipCredit]);
 
-  // Live check for approved monthly tab when a valid phone is typed
+  // Refresh VIP credit balance when modal opens with a valid VIP token
   useEffect(() => {
-    if (!open || !isValidSaudiPhone(contactPhone)) {
-      setCreditInfo(null);
+    if (!open || !vipToken) {
+      if (!vipToken) setCreditInfo(null);
       return;
     }
     let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      setCheckingCredit(true);
-      try {
-        const res = await checkMonthlyTabEligibility(contactPhone);
-        if (!cancelled) setCreditInfo(res);
-      } catch {
-        if (!cancelled) setCreditInfo(null);
-      } finally {
-        if (!cancelled) setCheckingCredit(false);
-      }
-    }, 350);
-
+    checkMonthlyTabEligibility(vipToken)
+      .then((res) => {
+        if (!cancelled) setCreditInfo(res.approved ? res : null);
+      })
+      .catch(() => {
+        if (!cancelled) setCreditInfo(vipCredit);
+      });
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
     };
-  }, [open, contactPhone]);
+  }, [open, vipToken, vipCredit]);
 
   const calc = useMemo(
     () => calculateAuthoritativeOrder(cart, products, config),
     [cart, products, config]
   );
+
+  const hasVipCredit = Boolean(vipToken && creditInfo?.approved);
+  const canUseMonthlyTab =
+    hasVipCredit && (creditInfo?.remainingCredit ?? 0) >= calc.grandTotal;
+
+  useEffect(() => {
+    if (paymentMethod === 'monthly_tab' && !canUseMonthlyTab) {
+      setPaymentMethod('cod');
+    }
+  }, [paymentMethod, canUseMonthlyTab]);
 
   if (!open) return null;
 
@@ -155,10 +166,6 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
     }
   };
 
-  const canUseMonthlyTab =
-    Boolean(creditInfo?.approved) &&
-    (creditInfo?.remainingCredit ?? 0) >= calc.grandTotal;
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
@@ -178,8 +185,8 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
     if (paymentMethod === 'monthly_tab' && !canUseMonthlyTab) {
       setErrorMsg(
         lang === 'ar'
-          ? 'حساب الآجل الشهري غير معتمد لهذا الرقم أو الرصيد المتبقي غير كافٍ.'
-          : 'Monthly tab is not approved for this phone or remaining credit is insufficient.'
+          ? 'حساب الآجل الشهري غير معتمد أو الرصيد المتبقي غير كافٍ.'
+          : 'Monthly credit tab is not active or remaining credit is insufficient.'
       );
       return;
     }
@@ -198,6 +205,7 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
       const response = await submitB2BOrder({
         ...profile,
         paymentMethod,
+        vipToken: paymentMethod === 'monthly_tab' ? vipToken || undefined : undefined,
         bankSenderName: paymentMethod === 'bank_transfer' ? bankSenderName.trim() || undefined : undefined,
         items: cart,
       });
@@ -465,51 +473,51 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
                 </div>
               )}
 
-              {/* Approved Monthly Tab */}
-              <label
-                className={`p-3.5 rounded-xl border flex items-start gap-3 transition-colors ${
-                  canUseMonthlyTab ? 'cursor-pointer' : 'opacity-75 cursor-not-allowed'
-                } ${
-                  paymentMethod === 'monthly_tab'
-                    ? 'border-[#059669] bg-emerald-50/50'
-                    : 'border-slate-200'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="paymentMethod"
-                  value="monthly_tab"
-                  disabled={!canUseMonthlyTab}
-                  checked={paymentMethod === 'monthly_tab' && canUseMonthlyTab}
-                  onChange={() => setPaymentMethod('monthly_tab')}
-                  className="mt-1 accent-[#059669]"
-                />
-                <BookOpenCheck className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
-                <div className="space-y-0.5 flex-1">
-                  <span className="block text-sm font-bold text-[#0F172A]">
-                    {lang === 'ar'
-                      ? 'آجل شهري (للمطاعم المعتمدة فقط)'
-                      : 'Approved Monthly Tab (Verified Kitchens Only)'}
-                  </span>
-                  {checkingCredit ? (
-                    <span className="block text-xs text-slate-500">
-                      {lang === 'ar' ? 'جاري التحقق من أهلية رقم الجوال...' : 'Checking credit approval...'}
+              {/* Approved Monthly Tab — strictly hidden unless opened via a valid VIP link */}
+              {hasVipCredit && (
+                <label
+                  className={`p-3.5 rounded-xl border flex items-start gap-3 transition-colors ${
+                    canUseMonthlyTab ? 'cursor-pointer' : 'opacity-75 cursor-not-allowed'
+                  } ${
+                    paymentMethod === 'monthly_tab'
+                      ? 'border-[#059669] bg-emerald-50/50'
+                      : 'border-amber-300 bg-amber-50/30 hover:border-amber-400'
+                  }`}
+                  data-testid="vip-monthly-tab-option"
+                >
+                  <input
+                    type="radio"
+                    name="paymentMethod"
+                    value="monthly_tab"
+                    disabled={!canUseMonthlyTab}
+                    checked={paymentMethod === 'monthly_tab' && canUseMonthlyTab}
+                    onChange={() => setPaymentMethod('monthly_tab')}
+                    className="mt-1 accent-[#059669]"
+                  />
+                  <BookOpenCheck className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 flex-1">
+                    <span className="flex items-center gap-1.5 text-sm font-bold text-[#0F172A]">
+                      <span>{lang === 'ar' ? 'آجل شهري (VIP)' : 'Monthly Credit Tab (VIP)'}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold">
+                        VIP
+                      </span>
                     </span>
-                  ) : creditInfo?.approved ? (
-                    <span className="block text-xs font-semibold text-[#059669] tabular-nums">
-                      {lang === 'ar'
-                        ? `معتمد (${creditInfo.restaurantName}) · المتبقي: ${formatSAR(creditInfo.remainingCredit || 0, 'ar')}`
-                        : `Approved (${creditInfo.restaurantName}) · Remaining: ${formatSAR(creditInfo.remainingCredit || 0, 'en')}`}
+                    <span
+                      className={`block text-xs font-semibold tabular-nums ${
+                        canUseMonthlyTab ? 'text-[#059669]' : 'text-rose-600'
+                      }`}
+                    >
+                      {canUseMonthlyTab
+                        ? lang === 'ar'
+                          ? `${creditInfo?.restaurantName} · المتبقي: ${formatSAR(creditInfo?.remainingCredit || 0, 'ar')}`
+                          : `${creditInfo?.restaurantName} · Remaining: ${formatSAR(creditInfo?.remainingCredit || 0, 'en')}`
+                        : lang === 'ar'
+                          ? `الرصيد المتبقي غير كافٍ (${formatSAR(creditInfo?.remainingCredit || 0, 'ar')})`
+                          : `Insufficient remaining credit (${formatSAR(creditInfo?.remainingCredit || 0, 'en')})`}
                     </span>
-                  ) : (
-                    <span className="block text-xs text-slate-500">
-                      {lang === 'ar'
-                        ? 'أدخل رقم جوال مطعمك المعتمد في دفتر الآجل لتفعيل هذا الخيار.'
-                        : 'Enter an approved restaurant phone number to unlock monthly credit.'}
-                    </span>
-                  )}
-                </div>
-              </label>
+                  </div>
+                </label>
+              )}
             </div>
           </div>
 

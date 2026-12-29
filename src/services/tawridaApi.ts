@@ -101,17 +101,21 @@ export async function fetchLastOrderByPhone(
 
 export interface CreditEligibilityResponse {
   approved: boolean;
+  vipToken?: string;
   restaurantName?: string;
+  contactPhone?: string;
   creditLimit?: number;
   currentBalance?: number;
   remainingCredit?: number;
 }
 
 export async function checkMonthlyTabEligibility(
-  phone: string
+  vipToken: string
 ): Promise<CreditEligibilityResponse> {
+  const token = vipToken.trim();
+  if (!token) return { approved: false };
   const res = await fetch(
-    `/api/tawrida/credit-eligibility?phone=${encodeURIComponent(phone)}`,
+    `/api/tawrida/credit-eligibility?vip=${encodeURIComponent(token)}`,
     { headers: { Accept: 'application/json' } }
   );
   return parseJson<CreditEligibilityResponse>(res);
@@ -124,6 +128,7 @@ export interface SubmitOrderPayload {
   gpsUrl?: string;
   deliveryNote?: string;
   paymentMethod: PaymentMethod;
+  vipToken?: string;
   bankSenderName?: string;
   items: CartEntry[];
 }
@@ -323,6 +328,7 @@ export async function upsertCreditAccount(account: {
   creditLimit: number;
   active: boolean;
   notes?: string;
+  regenerateVipToken?: boolean;
 }): Promise<{ success: boolean; account: CreditAccount; creditAccounts: CreditAccount[] }> {
   const res = await fetch('/api/tawrida/admin/credit-accounts', {
     method: 'POST',

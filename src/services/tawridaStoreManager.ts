@@ -468,6 +468,7 @@ export class TawridaStoreManager {
       creditLimit: number;
       active: boolean;
       notes?: string;
+      regenerateVipToken?: boolean;
     },
     currentAccounts: CreditAccount[]
   ): Promise<CreditAccount[]> {

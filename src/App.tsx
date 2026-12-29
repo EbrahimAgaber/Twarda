@@ -10,9 +10,11 @@ import type {
 } from './types/tawrida';
 import { DEFAULT_STORE_CONFIG } from './data/tawridaDefaults';
 import {
+  checkMonthlyTabEligibility,
   fetchLastOrderByPhone,
   fetchOrderForInvoice,
   getAdminSessionToken,
+  type CreditEligibilityResponse,
 } from './services/tawridaApi';
 import { TawridaStoreManager } from './services/tawridaStoreManager';
 import { formatSAR, getEffectivePrice } from './utils/tawridaLogic';
@@ -41,6 +43,7 @@ const STORAGE_CART_KEY = 'tawrida_cart_v1';
 const STORAGE_PROFILE_KEY = 'tawrida_profile_v1';
 const STORAGE_LAST_ORDER_KEY = 'tawrida_last_order_v1';
 const STORAGE_LANG_KEY = 'tawrida_lang_v1';
+const STORAGE_VIP_KEY = 'tawrida_vip_token_v1';
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -49,6 +52,21 @@ function readJsonStorage<T>(key: string, fallback: T): T {
     return JSON.parse(raw) as T;
   } catch {
     return fallback;
+  }
+}
+
+function readInitialVipToken(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = (params.get('vip') || '').trim();
+    if (fromUrl) {
+      localStorage.setItem(STORAGE_VIP_KEY, fromUrl);
+      return fromUrl;
+    }
+    const saved = (localStorage.getItem(STORAGE_VIP_KEY) || '').trim();
+    return saved || null;
+  } catch {
+    return null;
   }
 }
 
@@ -67,6 +85,8 @@ export default function App() {
 
   const [config, setConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
   const [products, setProducts] = useState<WholesaleProduct[]>([]);
+  const [vipToken, setVipToken] = useState<string | null>(() => readInitialVipToken());
+  const [vipCredit, setVipCredit] = useState<CreditEligibilityResponse | null>(null);
 
   const [cart, setCart] = useState<CartEntry[]>(() =>
     readJsonStorage<CartEntry[]>(STORAGE_CART_KEY, [])
@@ -105,6 +125,52 @@ export default function App() {
     window.addEventListener('popstate', handlePop);
     return () => window.removeEventListener('popstate', handlePop);
   }, []);
+
+  // Validate VIP credit link token (Credited / آجل is strictly gated by a valid VIP link)
+  const refreshVipCredit = useCallback(async (token: string | null) => {
+    if (!token) {
+      setVipCredit(null);
+      return;
+    }
+    try {
+      const res = await checkMonthlyTabEligibility(token);
+      if (res.approved) {
+        setVipCredit(res);
+        setProfile((prev) => {
+          const next: RestaurantProfile = {
+            ...prev,
+            restaurantName: prev.restaurantName || res.restaurantName || '',
+            contactPhone: prev.contactPhone || res.contactPhone || '',
+          };
+          if (
+            next.restaurantName !== prev.restaurantName ||
+            next.contactPhone !== prev.contactPhone
+          ) {
+            try {
+              localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+          }
+          return next;
+        });
+      } else {
+        setVipCredit(null);
+        setVipToken(null);
+        try {
+          localStorage.removeItem(STORAGE_VIP_KEY);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      setVipCredit(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshVipCredit(vipToken);
+  }, [vipToken, refreshVipCredit]);
 
   // Subscribe to live Firestore + IndexedDB + Server storage
   useEffect(() => {
@@ -295,7 +361,10 @@ export default function App() {
 
     // Mirror order immediately to Firestore for live /admin onSnapshot reception
     void TawridaStoreManager.mirrorOrderToFirestore(order);
-  }, []);
+    if (vipToken) {
+      void refreshVipCredit(vipToken);
+    }
+  }, [vipToken, refreshVipCredit]);
 
   const navigateTo = (target: 'store' | 'admin') => {
     const nextPath = target === 'admin' ? '/admin' : '/';
@@ -396,6 +465,30 @@ export default function App() {
           )}
         </div>
 
+        {/* Active VIP Credit Link Strip (only shown when opened via a valid VIP link) */}
+        {vipToken && vipCredit?.approved && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs"
+            data-testid="vip-active-banner"
+          >
+            <div className="flex items-center gap-2 font-bold text-[#0F2942]">
+              <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-extrabold">
+                VIP
+              </span>
+              <span>
+                {lang === 'ar'
+                  ? `مرحباً ${vipCredit.restaurantName} — خيار الآجل الشهري مفعل لك`
+                  : `Welcome ${vipCredit.restaurantName} — VIP Monthly Credit enabled`}
+              </span>
+            </div>
+            <span className="font-extrabold text-[#059669] tabular-nums">
+              {lang === 'ar'
+                ? `الرصيد المتاح: ${formatSAR(vipCredit.remainingCredit || 0, 'ar')}`
+                : `Available Credit: ${formatSAR(vipCredit.remainingCredit || 0, 'en')}`}
+            </span>
+          </div>
+        )}
+
         {/* Pinned 1-Tap Repeat Last Order */}
         <RepeatLastOrderBar
           lang={lang}
@@ -488,6 +581,8 @@ export default function App() {
         products={products}
         config={config}
         initialProfile={profile}
+        vipToken={vipToken}
+        vipCredit={vipCredit}
         onSaveProfile={handleSaveProfile}
         onOrderCreated={handleOrderCreated}
       />

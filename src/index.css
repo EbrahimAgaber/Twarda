@@ -133,6 +133,30 @@
     max-width: 80mm !important;
     font-size: 11px !important;
   }
+
+  .tawrida-qr-poster {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .tawrida-qr-a4 {
+    width: 100% !important;
+    max-width: 190mm !important;
+    min-height: 270mm !important;
+    border: none !important;
+    border-radius: 0 !important;
+  }
+
+  .tawrida-qr-standee {
+    width: 105mm !important;
+    max-width: 105mm !important;
+    min-height: 148mm !important;
+    border-radius: 8px !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

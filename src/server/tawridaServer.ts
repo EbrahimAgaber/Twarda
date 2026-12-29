@@ -453,17 +453,16 @@ export async function handleTawridaApiRequest(
     return true;
   }
 
-  // 3. GET /api/tawrida/credit-eligibility?phone=... (Checks only whether this phone is approved for Monthly Tab)
+  // 3. GET /api/tawrida/credit-eligibility?vip=... (Validates VIP credit link token only)
   if (pathname === '/api/tawrida/credit-eligibility' && method === 'GET') {
-    const phone = parsedUrl.searchParams.get('phone') || '';
-    const norm = normalizePhoneKey(phone);
-    if (!norm || norm.length < 9) {
+    const vipToken = (parsedUrl.searchParams.get('vip') || '').trim();
+    if (!vipToken || vipToken.length < 8) {
       sendJson(res, 200, { approved: false });
       return true;
     }
     const db = readDb();
     const acc = db.creditAccounts.find(
-      (a) => a.active && normalizePhoneKey(a.contactPhone) === norm
+      (a) => a.active && Boolean(a.vipToken) && a.vipToken === vipToken
     );
     if (!acc) {
       sendJson(res, 200, { approved: false });
@@ -471,7 +470,9 @@ export async function handleTawridaApiRequest(
     }
     sendJson(res, 200, {
       approved: true,
+      vipToken: acc.vipToken,
       restaurantName: acc.restaurantName,
+      contactPhone: acc.contactPhone,
       creditLimit: acc.creditLimit,
       currentBalance: acc.currentBalance,
       remainingCredit: Math.max(0, Math.round((acc.creditLimit - acc.currentBalance) * 100) / 100),
@@ -509,6 +510,7 @@ export async function handleTawridaApiRequest(
         gpsUrl?: string;
         deliveryNote?: string;
         paymentMethod?: PaymentMethod;
+        vipToken?: string;
         bankSenderName?: string;
         items?: CartEntry[];
       };
@@ -529,6 +531,7 @@ export async function handleTawridaApiRequest(
       const gpsUrl = sanitizeSafeUrl(body.gpsUrl);
       const bankSenderName = (body.bankSenderName || '').trim().slice(0, 120);
       const paymentMethod = body.paymentMethod;
+      const vipToken = (body.vipToken || '').trim().slice(0, 64);
 
       if (!restaurantName || restaurantName.length < 2) {
         sendJson(res, 400, { success: false, error: 'يرجى إدخال اسم المطعم أو المطبخ.' });
@@ -554,17 +557,23 @@ export async function handleTawridaApiRequest(
         return true;
       }
 
-      // Monthly tab eligibility & credit limit validation on server
+      // Monthly tab eligibility & credit limit validation on server (requires valid VIP link token)
       let creditAccount: CreditAccount | undefined;
       if (paymentMethod === 'monthly_tab') {
-        const normPhone = normalizePhoneKey(contactPhone);
+        if (!vipToken || vipToken.length < 8) {
+          sendJson(res, 403, {
+            success: false,
+            error: 'خيار الآجل متاح فقط عبر رابط VIP المعتمد للمطعم.',
+          });
+          return true;
+        }
         creditAccount = db.creditAccounts.find(
-          (a) => a.active && normalizePhoneKey(a.contactPhone) === normPhone
+          (a) => a.active && Boolean(a.vipToken) && a.vipToken === vipToken
         );
         if (!creditAccount) {
           sendJson(res, 403, {
             success: false,
-            error: 'خيار الآجل الشهري متاح فقط للمطاعم المعتمدة. يرجى اختيار الدفع عند الاستلام أو التحويل البنكي.',
+            error: 'رابط VIP غير صالح أو موقوف حالياً. يرجى اختيار الدفع عند الاستلام أو التحويل البنكي.',
           });
           return true;
         }
@@ -793,6 +802,19 @@ export async function handleTawridaApiRequest(
 
     // GET /api/tawrida/admin/state
     if (pathname === '/api/tawrida/admin/state' && method === 'GET') {
+      let backfilled = false;
+      const updatedAccounts: CreditAccount[] = [];
+      for (const acc of db.creditAccounts) {
+        if (!acc.vipToken) {
+          acc.vipToken = `vip_${crypto.randomBytes(12).toString('hex')}`;
+          backfilled = true;
+          updatedAccounts.push(acc);
+        }
+      }
+      if (backfilled) {
+        await persistDb(db);
+        await Promise.all(updatedAccounts.map((acc) => saveCreditAccountToCloud(acc)));
+      }
       sendJson(res, 200, {
         config: db.config,
         products: db.products,
@@ -1279,6 +1301,7 @@ export async function handleTawridaApiRequest(
           creditLimit?: number;
           active?: boolean;
           notes?: string;
+          regenerateVipToken?: boolean;
         };
         const restaurantName = (body.restaurantName || '').trim().slice(0, 140);
         const contactPhone = (body.contactPhone || '').trim().slice(0, 30);
@@ -1295,16 +1318,23 @@ export async function handleTawridaApiRequest(
           ? db.creditAccounts.findIndex((a) => a.id === body.id)
           : db.creditAccounts.findIndex((a) => a.normalizedPhone === normalizedPhone);
 
+        const nextVipToken = (existing?: CreditAccount) =>
+          body.regenerateVipToken || !existing?.vipToken
+            ? `vip_${crypto.randomBytes(12).toString('hex')}`
+            : existing.vipToken;
+
         let saved: CreditAccount;
         if (existingIdx >= 0) {
+          const existingAcc = db.creditAccounts[existingIdx];
           saved = {
-            ...db.creditAccounts[existingIdx],
+            ...existingAcc,
             restaurantName,
             contactPhone,
             normalizedPhone,
             creditLimit,
             active: body.active !== undefined ? Boolean(body.active) : true,
-            notes: (body.notes ?? db.creditAccounts[existingIdx].notes ?? '').trim().slice(0, 300),
+            vipToken: nextVipToken(existingAcc),
+            notes: (body.notes ?? existingAcc.notes ?? '').trim().slice(0, 300),
             updatedAt: nowIso,
           };
           db.creditAccounts[existingIdx] = saved;
@@ -1317,6 +1347,7 @@ export async function handleTawridaApiRequest(
             creditLimit,
             currentBalance: 0,
             active: body.active !== undefined ? Boolean(body.active) : true,
+            vipToken: nextVipToken(),
             notes: (body.notes || '').trim().slice(0, 300),
             createdAt: nowIso,
             updatedAt: nowIso,

@@ -35,6 +35,7 @@ import { AdminCatalogTab } from './AdminCatalogTab';
 import { AdminCreditLedgerTab } from './AdminCreditLedgerTab';
 import { AdminSettingsTab } from './AdminSettingsTab';
 import { OrderAdjustModal } from './OrderAdjustModal';
+import { StoreQrPrintModal, type QrPrintTarget } from './StoreQrPrintModal';
 
 type AdminTab = 'orders' | 'batch' | 'driver' | 'catalog' | 'credit' | 'settings';
 
@@ -63,6 +64,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [creditAccounts, setCreditAccounts] = useState<CreditAccount[]>([]);
   const [liveOrderAlert, setLiveOrderAlert] = useState<B2BOrder | null>(null);
   const [adjustingOrder, setAdjustingOrder] = useState<B2BOrder | null>(null);
+  const [qrPrintTarget, setQrPrintTarget] = useState<QrPrintTarget | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
 
   // Real-time Firestore + Server subscription (identical ergonomics to Quick E-Commerce)
@@ -161,6 +163,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     creditLimit: number;
     active: boolean;
     notes?: string;
+    regenerateVipToken?: boolean;
   }) => {
     const nextAccounts = await TawridaStoreManager.saveCreditAccount(payload, creditAccounts);
     setCreditAccounts(nextAccounts);
@@ -284,7 +287,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       )}
 
       {/* Main Content */}
-      <main className="max-w-7xl w-full mx-auto px-3 sm:px-5 py-5 space-y-5 flex-1">
+      <main
+        className={`max-w-7xl w-full mx-auto px-3 sm:px-5 py-5 space-y-5 flex-1 ${
+          qrPrintTarget ? 'no-print' : ''
+        }`}
+      >
         {/* Tabs */}
         <nav className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1 no-print">
           {tabs.map((tab) => {
@@ -364,13 +371,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 lang={lang}
                 onUpsertAccount={handleUpsertCredit}
                 onRecordPayment={handleRecordPayment}
+                onOpenQrPrint={setQrPrintTarget}
               />
             )}
             {activeTab === 'settings' && (
               <AdminSettingsTab
                 config={config}
                 lang={lang}
+                creditAccounts={creditAccounts}
+                orders={orders}
                 onSaveConfig={handleSaveConfig}
+                onUpsertCredit={handleUpsertCredit}
+                onOpenQrPrint={setQrPrintTarget}
               />
             )}
           </>
@@ -386,6 +398,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onSaveAdjustment={handleSaveOrderAdjustment}
         />
       )}
+
+      <StoreQrPrintModal
+        target={qrPrintTarget}
+        config={config}
+        lang={lang}
+        onClose={() => setQrPrintTarget(null)}
+      />
     </div>
   );
 };

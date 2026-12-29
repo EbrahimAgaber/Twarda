@@ -162,6 +162,7 @@ export interface CreditAccount {
   creditLimit: number;
   currentBalance: number;
   active: boolean;
+  vipToken?: string;
   notes?: string;
   createdAt: string;
   updatedAt: string;
