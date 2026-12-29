@@ -73,6 +73,7 @@ export interface BootstrapPayload {
 
 export async function fetchStorefrontBootstrap(): Promise<BootstrapPayload> {
   const res = await fetch('/api/tawrida/bootstrap', {
+    cache: 'no-store',
     headers: { Accept: 'application/json' },
   });
   return parseJson<BootstrapPayload>(res);
@@ -228,6 +229,7 @@ export interface AdminDashboardState {
 
 export async function fetchAdminState(): Promise<AdminDashboardState> {
   const res = await fetch('/api/tawrida/admin/state', {
+    cache: 'no-store',
     headers: adminHeaders(),
   });
   return parseJson<AdminDashboardState>(res);
@@ -257,7 +259,12 @@ export async function upsertAdminProduct(
 
 export async function bulkImportAdminProducts(
   products: WholesaleProduct[]
-): Promise<{ success: boolean; importedCount: number; products: WholesaleProduct[] }> {
+): Promise<{
+  success: boolean;
+  importedCount: number;
+  savedProducts?: WholesaleProduct[];
+  products: WholesaleProduct[];
+}> {
   const res = await fetch('/api/tawrida/admin/products/bulk', {
     method: 'POST',
     headers: adminHeaders(),
@@ -276,6 +283,17 @@ export async function deleteAdminProduct(
       headers: adminHeaders(),
     }
   );
+  return parseJson(res);
+}
+
+export async function bulkDeleteAdminProducts(
+  productIds: string[]
+): Promise<{ success: boolean; deletedCount: number; products: WholesaleProduct[] }> {
+  const res = await fetch('/api/tawrida/admin/products/bulk-delete', {
+    method: 'POST',
+    headers: adminHeaders(),
+    body: JSON.stringify({ productIds }),
+  });
   return parseJson(res);
 }
 

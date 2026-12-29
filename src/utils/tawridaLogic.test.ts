@@ -13,6 +13,7 @@ import {
   evaluateCutoffStatus,
   exportMorningBatchCsv,
   filterIndexedProducts,
+  findDuplicateProducts,
   formatBulkTiersString,
   getAllCategories,
   getEffectivePrice,
@@ -482,3 +483,80 @@ test('parseTawridaCatalogCsv parses external POS CSV format with Drive images an
   assert.equal(items[2].unit, 'carton');
 });
 
+test('findDuplicateProducts detects SKU and normalized Arabic name+unit duplicates while keeping the best primary copy', () => {
+  // Unique catalog has zero duplicates
+  const cleanReport = findDuplicateProducts(SAMPLE_PRODUCTS);
+  assert.equal(cleanReport.groups.length, 0);
+  assert.equal(cleanReport.extraDuplicateCount, 0);
+  assert.equal(cleanReport.extraDuplicateIds.length, 0);
+  assert.equal(cleanReport.allDuplicateMemberIds.size, 0);
+
+  const catalogWithDuplicates: WholesaleProduct[] = [
+    // Duplicate group 1: Same SKU across two IDs (older inactive copy vs newer active copy)
+    {
+      ...SAMPLE_PRODUCTS[3],
+      id: 'tw-old-tomato',
+      sku: '1000056',
+      nameAr: 'طماطم كرزي',
+      active: false,
+      updatedAt: '2026-12-20T06:00:00.000Z',
+    },
+    {
+      ...SAMPLE_PRODUCTS[3],
+      id: 'prod_1000056',
+      sku: '1000056',
+      nameAr: 'طماطم كرزي',
+      active: true,
+      updatedAt: '2026-12-28T10:00:00.000Z',
+    },
+    // Duplicate group 2: Same normalized Arabic name (أ vs ا, ة vs ه, ى vs ي) + same unit, different SKUs
+    {
+      ...SAMPLE_PRODUCTS[1],
+      id: 'dup-bags-1',
+      sku: 'SKU-A',
+      nameAr: 'أكياس نفاية جامبو',
+      unit: 'carton',
+      updatedAt: '2026-12-28T09:00:00.000Z',
+    },
+    {
+      ...SAMPLE_PRODUCTS[1],
+      id: 'dup-bags-2',
+      sku: 'SKU-B',
+      nameAr: 'اكياس نفايه جامبو',
+      unit: 'carton',
+      updatedAt: '2026-12-27T09:00:00.000Z',
+    },
+    // Not a duplicate: same Arabic name as group 1, but DIFFERENT unit (kg vs crate) and different SKU
+    {
+      ...SAMPLE_PRODUCTS[4],
+      id: 'unique-cherry-kg',
+      sku: '1000057',
+      nameAr: 'طماطم كرزي',
+      unit: 'kg',
+    },
+  ];
+
+  const report = findDuplicateProducts(catalogWithDuplicates);
+  assert.equal(report.groups.length, 2);
+  assert.equal(report.extraDuplicateCount, 2);
+  assert.equal(report.allDuplicateMemberIds.size, 4);
+  assert.equal(report.allDuplicateMemberIds.has('unique-cherry-kg'), false);
+
+  const skuGroup = report.groups.find((g) => g.reason === 'sku');
+  assert.ok(skuGroup);
+  assert.equal(skuGroup.keep.id, 'prod_1000056');
+  assert.deepEqual(
+    skuGroup.duplicates.map((d) => d.id),
+    ['tw-old-tomato']
+  );
+
+  const nameGroup = report.groups.find((g) => g.reason === 'name_unit');
+  assert.ok(nameGroup);
+  assert.equal(nameGroup.keep.id, 'dup-bags-1');
+  assert.deepEqual(
+    nameGroup.duplicates.map((d) => d.id),
+    ['dup-bags-2']
+  );
+
+  assert.deepEqual([...report.extraDuplicateIds].sort(), ['dup-bags-2', 'tw-old-tomato']);
+});

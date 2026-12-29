@@ -25,15 +25,19 @@ import {
   slugifyCategoryId,
 } from '../utils/tawridaLogic';
 import {
+  bulkDeleteProductsFromCloud,
   bulkSaveProductsToCloud,
   deleteProductFromCloud,
   getAdminFirestore,
   loadDatabaseFromFirestore,
+  loadProductsAndConfigFromFirestore,
+  loadSessionSecretFromCloud,
   saveAdminCredentialToCloud,
   saveConfigToCloud,
   saveCreditAccountToCloud,
   saveOrderToCloud,
   saveProductToCloud,
+  saveSessionSecretToCloud,
   type ClaimedAdminCredential,
 } from './firestorePersistence';
 
@@ -48,11 +52,13 @@ interface TawridaDatabase {
   orders: B2BOrder[];
   creditAccounts: CreditAccount[];
   adminCredential?: ClaimedAdminCredential;
+  sessionSecret?: string;
   updatedAt: string;
 }
 
-const SESSION_SIGNING_SECRET =
-  process.env.TAWRIDA_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+let sessionSigningSecret =
+  (process.env.TAWRIDA_SESSION_SECRET || '').trim() ||
+  crypto.randomBytes(32).toString('hex');
 
 function getEnvAdminPasscode(): string {
   return (process.env.TAWRIDA_ADMIN_PASSCODE || process.env.ADMIN_PASSCODE || '').trim();
@@ -95,6 +101,9 @@ function safeDecodeURIComponent(value: string): string | null {
 
 let memoryDb: TawridaDatabase | null = null;
 let cloudHydratePromise: Promise<void> | null = null;
+let lastCloudSyncAt = 0;
+let cloudRefreshInFlight: Promise<void> | null = null;
+const CLOUD_SYNC_TTL_MS = 15_000;
 let writeQueue: Promise<void> = Promise.resolve();
 
 function createInitialDb(): TawridaDatabase {
@@ -112,8 +121,18 @@ async function ensureDbLoaded(): Promise<TawridaDatabase> {
   if (memoryDb) return memoryDb;
   if (getAdminFirestore()) {
     if (!cloudHydratePromise) {
-      cloudHydratePromise = loadDatabaseFromFirestore()
-        .then((loaded) => {
+      cloudHydratePromise = Promise.all([
+        loadDatabaseFromFirestore(),
+        process.env.TAWRIDA_SESSION_SECRET ? Promise.resolve(null) : loadSessionSecretFromCloud(),
+      ])
+        .then(async ([loaded, cloudSecret]) => {
+          if (!process.env.TAWRIDA_SESSION_SECRET) {
+            if (cloudSecret) {
+              sessionSigningSecret = cloudSecret;
+            } else {
+              await saveSessionSecretToCloud(sessionSigningSecret);
+            }
+          }
           if (loaded) {
             memoryDb = {
               version: '2.0.0',
@@ -124,19 +143,44 @@ async function ensureDbLoaded(): Promise<TawridaDatabase> {
               adminCredential: loaded.adminCredential,
               updatedAt: new Date().toISOString(),
             };
+            lastCloudSyncAt = Date.now();
           } else {
-            memoryDb = createInitialDb();
+            // Allow retry on next request instead of locking empty state forever
+            cloudHydratePromise = null;
           }
         })
         .catch((err) => {
           console.error('Cloud hydrate error:', err);
-          memoryDb = createInitialDb();
+          cloudHydratePromise = null;
         });
     }
     await cloudHydratePromise;
     return memoryDb || createInitialDb();
   }
   return readDb();
+}
+
+async function refreshCatalogFromCloud(force = false): Promise<void> {
+  if (!getAdminFirestore() || !memoryDb) return;
+  if (!force && Date.now() - lastCloudSyncAt < CLOUD_SYNC_TTL_MS) return;
+  if (!cloudRefreshInFlight) {
+    cloudRefreshInFlight = loadProductsAndConfigFromFirestore()
+      .then((fresh) => {
+        if (fresh && memoryDb) {
+          memoryDb.config = fresh.config;
+          memoryDb.products = fresh.products;
+          memoryDb.updatedAt = new Date().toISOString();
+          lastCloudSyncAt = Date.now();
+        }
+      })
+      .catch((err) => {
+        console.warn('Cloud catalog refresh notice:', err);
+      })
+      .finally(() => {
+        cloudRefreshInFlight = null;
+      });
+  }
+  await cloudRefreshInFlight;
 }
 
 function readDb(): TawridaDatabase {
@@ -150,6 +194,9 @@ function readDb(): TawridaDatabase {
       if (raw.trim()) {
         const parsed = JSON.parse(raw) as Partial<TawridaDatabase>;
         if (parsed && parsed.config && Array.isArray(parsed.products)) {
+          if (!process.env.TAWRIDA_SESSION_SECRET && typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 32) {
+            sessionSigningSecret = parsed.sessionSecret;
+          }
           memoryDb = {
             version: parsed.version || '1.0.0',
             config: { ...DEFAULT_STORE_CONFIG, ...parsed.config },
@@ -159,6 +206,7 @@ function readDb(): TawridaDatabase {
               ? parsed.creditAccounts
               : [],
             adminCredential: parsed.adminCredential,
+            sessionSecret: parsed.sessionSecret || sessionSigningSecret,
             updatedAt: parsed.updatedAt || new Date().toISOString(),
           };
           return memoryDb;
@@ -168,7 +216,10 @@ function readDb(): TawridaDatabase {
   } catch (err) {
     console.warn('Tawrida DB read fallback:', err);
   }
-  memoryDb = createInitialDb();
+  memoryDb = {
+    ...createInitialDb(),
+    sessionSecret: sessionSigningSecret,
+  };
   persistDb(memoryDb).catch(() => {});
   return memoryDb;
 }
@@ -246,7 +297,7 @@ function issueAdminBearerToken(subject: string): string {
   };
   const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
   const sig = crypto
-    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .createHmac('sha256', sessionSigningSecret)
     .update(payload)
     .digest('base64url');
   return `${payload}.${sig}`;
@@ -261,7 +312,7 @@ export function verifyAdminBearerToken(req: IncomingMessage): boolean {
   if (parts.length !== 2) return false;
   const [payload, sig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .createHmac('sha256', sessionSigningSecret)
     .update(payload)
     .digest('base64url');
   if (!timingSafeStringEqual(sig, expectedSig)) return false;
@@ -364,6 +415,7 @@ export async function handleTawridaApiRequest(
 
   // 1. GET /api/tawrida/bootstrap (Public storefront data only — strips admin-only costPrice, NO orders or ledgers)
   if (pathname === '/api/tawrida/bootstrap' && method === 'GET') {
+    await refreshCatalogFromCloud(false);
     const db = readDb();
     const publicProducts = db.products
       .filter((p) => p.active)
@@ -802,6 +854,7 @@ export async function handleTawridaApiRequest(
 
     // GET /api/tawrida/admin/state
     if (pathname === '/api/tawrida/admin/state' && method === 'GET') {
+      await refreshCatalogFromCloud(true);
       let backfilled = false;
       const updatedAccounts: CreditAccount[] = [];
       for (const acc of db.creditAccounts) {
@@ -835,7 +888,7 @@ export async function handleTawridaApiRequest(
           ? body.deliveryTime!
           : db.config.deliveryTime;
 
-        db.config = {
+        const nextConfig: StoreConfig = {
           ...db.config,
           storeNameAr: (body.storeNameAr || db.config.storeNameAr).trim().slice(0, 120),
           storeNameEn: (body.storeNameEn || db.config.storeNameEn).trim().slice(0, 120),
@@ -886,12 +939,15 @@ export async function handleTawridaApiRequest(
           updatedAt: new Date().toISOString(),
         };
 
+        await saveConfigToCloud(nextConfig);
+        db.config = nextConfig;
+        lastCloudSyncAt = Date.now();
         await persistDb(db);
-        await saveConfigToCloud(db.config);
         sendJson(res, 200, { success: true, config: db.config });
         return true;
-      } catch {
-        sendJson(res, 400, { success: false, error: 'تعذر تحديث الإعدادات.' });
+      } catch (err) {
+        console.error('Admin config save error:', err);
+        sendJson(res, 500, { success: false, error: 'تعذر تحديث الإعدادات في قاعدة البيانات.' });
         return true;
       }
     }
@@ -956,18 +1012,20 @@ export async function handleTawridaApiRequest(
           updatedAt: new Date().toISOString(),
         };
 
+        await saveProductToCloud(product);
         const idx = db.products.findIndex((p) => p.id === product.id);
         if (idx >= 0) {
           db.products[idx] = product;
         } else {
           db.products = [product, ...db.products];
         }
+        lastCloudSyncAt = Date.now();
         await persistDb(db);
-        await saveProductToCloud(product);
         sendJson(res, 200, { success: true, product, products: db.products });
         return true;
-      } catch {
-        sendJson(res, 400, { success: false, error: 'تعذر حفظ الصنف.' });
+      } catch (err) {
+        console.error('Admin product save error:', err);
+        sendJson(res, 500, { success: false, error: 'تعذر حفظ الصنف في قاعدة البيانات.' });
         return true;
       }
     }
@@ -985,7 +1043,12 @@ export async function handleTawridaApiRequest(
         }
 
         const nowIso = new Date().toISOString();
-        const bySku = new Map(db.products.map((p) => [p.sku.toLowerCase(), p]));
+        const byId = new Map(db.products.map((p) => [p.id, p]));
+        const bySku = new Map(
+          db.products
+            .filter((p) => p.sku && p.sku.trim())
+            .map((p) => [p.sku.trim().toLowerCase(), p])
+        );
         const savedBatch: WholesaleProduct[] = [];
         let importedCount = 0;
 
@@ -996,15 +1059,24 @@ export async function handleTawridaApiRequest(
           const category = /^[a-zA-Z0-9_\-]+$/.test(rawCat)
             ? rawCat.slice(0, 64)
             : slugifyCategoryId(rawCat);
-          const existing = item.sku ? bySku.get(item.sku.toLowerCase()) : undefined;
+          const cleanItemId =
+            item.id && /^[a-zA-Z0-9_\-]{1,128}$/.test(item.id.trim()) ? item.id.trim() : '';
+          const normSku = (item.sku || '').trim().toLowerCase();
+          const existing =
+            (cleanItemId ? byId.get(cleanItemId) : undefined) ||
+            (normSku ? bySku.get(normSku) : undefined);
           const stockQuantity = Math.max(0, Number(item.stockQuantity) || 0);
           const costPrice =
             typeof item.costPrice === 'number' && Number.isFinite(item.costPrice) && item.costPrice >= 0
               ? Math.round(item.costPrice * 100) / 100
               : existing?.costPrice;
           const bulkTiers = sanitizeBulkTiers(item.bulkTiers ?? existing?.bulkTiers);
+          const resolvedId =
+            existing?.id ||
+            cleanItemId ||
+            `tw-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
           const merged: WholesaleProduct = {
-            id: existing?.id || `tw-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            id: resolvedId,
             sku: (item.sku || existing?.sku || `TW-${Date.now().toString().slice(-4)}`).trim().slice(0, 64),
             nameAr: item.nameAr.trim().slice(0, 160),
             nameEn: (item.nameEn || item.nameAr).trim().slice(0, 160),
@@ -1031,18 +1103,65 @@ export async function handleTawridaApiRequest(
               (item.imageUrl || existing?.imageUrl || '/images/catalog/takeaway-packaging.jpg').slice(0, 1000),
             updatedAt: nowIso,
           };
+          byId.set(merged.id, merged);
           bySku.set(merged.sku.toLowerCase(), merged);
           savedBatch.push(merged);
           importedCount++;
         }
 
-        db.products = Array.from(bySku.values());
-        await persistDb(db);
         await bulkSaveProductsToCloud(savedBatch);
-        sendJson(res, 200, { success: true, importedCount, products: db.products });
+        db.products = Array.from(byId.values());
+        lastCloudSyncAt = Date.now();
+        await persistDb(db);
+        sendJson(res, 200, {
+          success: true,
+          importedCount,
+          savedProducts: savedBatch,
+          products: db.products,
+        });
         return true;
-      } catch {
-        sendJson(res, 400, { success: false, error: 'تعذر استيراد ملف الكتالوج.' });
+      } catch (err) {
+        console.error('Admin bulk import error:', err);
+        sendJson(res, 500, { success: false, error: 'تعذر استيراد ملف الكتالوج.' });
+        return true;
+      }
+    }
+
+    // POST /api/tawrida/admin/products/bulk-delete
+    if (pathname === '/api/tawrida/admin/products/bulk-delete' && method === 'POST') {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as {
+          productIds?: unknown[];
+        };
+        const rawIds = Array.isArray(body.productIds) ? body.productIds : [];
+        const uniqueIds = Array.from(
+          new Set(
+            rawIds
+              .filter((v): v is string => typeof v === 'string')
+              .map((v) => v.trim())
+              .filter((v) => /^[a-zA-Z0-9_\-]{1,128}$/.test(v))
+          )
+        ).slice(0, 500);
+
+        if (uniqueIds.length === 0) {
+          sendJson(res, 400, { success: false, error: 'لم يتم تحديد أصناف صالحة للحذف.' });
+          return true;
+        }
+
+        await bulkDeleteProductsFromCloud(uniqueIds);
+        const idSet = new Set(uniqueIds);
+        db.products = db.products.filter((p) => !idSet.has(p.id));
+        lastCloudSyncAt = Date.now();
+        await persistDb(db);
+        sendJson(res, 200, {
+          success: true,
+          deletedCount: uniqueIds.length,
+          products: db.products,
+        });
+        return true;
+      } catch (err) {
+        console.error('Admin bulk delete error:', err);
+        sendJson(res, 500, { success: false, error: 'تعذر حذف الأصناف المحددة من قاعدة البيانات.' });
         return true;
       }
     }
@@ -1050,15 +1169,22 @@ export async function handleTawridaApiRequest(
     // DELETE /api/tawrida/admin/products/:id
     if (pathname.startsWith('/api/tawrida/admin/products/') && method === 'DELETE') {
       const productId = safeDecodeURIComponent(pathname.slice('/api/tawrida/admin/products/'.length));
-      if (!productId) {
+      if (!productId || !/^[a-zA-Z0-9_\-]{1,128}$/.test(productId)) {
         sendJson(res, 400, { success: false, error: 'معرف الصنف غير صالح.' });
         return true;
       }
-      db.products = db.products.filter((p) => p.id !== productId);
-      await persistDb(db);
-      await deleteProductFromCloud(productId);
-      sendJson(res, 200, { success: true, products: db.products });
-      return true;
+      try {
+        await deleteProductFromCloud(productId);
+        db.products = db.products.filter((p) => p.id !== productId);
+        lastCloudSyncAt = Date.now();
+        await persistDb(db);
+        sendJson(res, 200, { success: true, products: db.products });
+        return true;
+      } catch (err) {
+        console.error('Admin product delete error:', err);
+        sendJson(res, 500, { success: false, error: 'تعذر حذف الصنف من قاعدة البيانات.' });
+        return true;
+      }
     }
 
     // PATCH /api/tawrida/admin/orders/:id/items (5 AM short-ship / quantity & price adjustment + ZATCA recalculation)

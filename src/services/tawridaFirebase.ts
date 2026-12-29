@@ -174,7 +174,7 @@ export function subscribePublicProducts(
   const q = query(
     collection(db, 'products'),
     where('active', '==', true),
-    limit(500)
+    limit(1000)
   );
   return onSnapshot(
     q,
@@ -197,19 +197,56 @@ export function subscribeAdminProducts(
   if (!isVerifiedOwnerAdmin(auth.currentUser)) {
     return () => {};
   }
-  const q = query(collection(db, 'products'), limit(500));
-  return onSnapshot(
-    q,
+
+  let latestProducts: WholesaleProduct[] | null = null;
+  const secretCostMap = new Map<string, number>();
+
+  const emitMerged = () => {
+    if (!latestProducts) return;
+    const merged = latestProducts.map((p) => {
+      const secretCost = secretCostMap.get(p.id);
+      return secretCost !== undefined ? { ...p, costPrice: secretCost } : p;
+    });
+    merged.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    onUpdate(merged);
+  };
+
+  const productsQ = query(collection(db, 'products'), limit(1000));
+  const secretsQ = query(collection(db, 'productSecrets'), limit(1000));
+
+  const unsubProducts = onSnapshot(
+    productsQ,
     (snap) => {
-      const list = snap.docs.map((d) => d.data() as WholesaleProduct);
-      list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-      onUpdate(list);
+      latestProducts = snap.docs.map((d) => d.data() as WholesaleProduct);
+      emitMerged();
     },
     (err) => {
       console.warn('Firestore admin products listener notice:', err);
       onError?.(err);
     }
   );
+
+  const unsubSecrets = onSnapshot(
+    secretsQ,
+    (snap) => {
+      secretCostMap.clear();
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as { costPrice?: unknown };
+        if (typeof data.costPrice === 'number' && Number.isFinite(data.costPrice)) {
+          secretCostMap.set(docSnap.id, data.costPrice);
+        }
+      });
+      emitMerged();
+    },
+    (err) => {
+      console.warn('Firestore productSecrets listener notice:', err);
+    }
+  );
+
+  return () => {
+    unsubProducts();
+    unsubSecrets();
+  };
 }
 
 export function subscribeAdminOrders(
@@ -380,6 +417,24 @@ export async function deleteProductFromFirestore(productId: string): Promise<voi
     await deleteDoc(doc(db, 'productSecrets', productId)).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
+  }
+}
+
+export async function bulkDeleteProductsFromFirestore(productIds: string[]): Promise<void> {
+  if (!isVerifiedOwnerAdmin(auth.currentUser) || productIds.length === 0) return;
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < productIds.length; i += CHUNK_SIZE) {
+    const chunk = productIds.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const productId of chunk) {
+      batch.delete(doc(db, 'products', productId));
+      batch.delete(doc(db, 'productSecrets', productId));
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'products/bulk-delete');
+    }
   }
 }
 

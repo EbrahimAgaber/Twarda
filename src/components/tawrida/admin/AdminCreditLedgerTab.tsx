@@ -72,6 +72,8 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
       setCreditLimit('1000');
       setNotes('');
       setShowAddForm(false);
+    } catch {
+      // AdminDashboard surfaces the error banner
     } finally {
       setBusyId(null);
     }
@@ -100,6 +102,8 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
         delete copy[accountId];
         return copy;
       });
+    } catch {
+      // AdminDashboard surfaces the error banner
     } finally {
       setBusyId(null);
     }
@@ -365,7 +369,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                     }))
                   }
                   placeholder={lang === 'ar' ? 'مبلغ السداد (ر.س)' : 'Payment amount (SAR)'}
-                  className="w-40 px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
+                  className="w-full sm:w-40 px-3 py-2 rounded-xl border border-slate-300 text-sm sm:text-xs font-bold tabular-nums"
                 />
                 {acc.currentBalance > 0 && (
                   <button
@@ -376,7 +380,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                         [acc.id]: { ...draft, amount: acc.currentBalance.toFixed(2) },
                       }))
                     }
-                    className="px-2.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-[11px] font-bold cursor-pointer"
+                    className="px-2.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-[11px] font-bold cursor-pointer min-h-[38px]"
                   >
                     {lang === 'ar' ? 'كامل الرصيد' : 'Full Balance'}
                   </button>
@@ -391,7 +395,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                     }))
                   }
                   placeholder={lang === 'ar' ? 'مرجع الحوالة / ملاحظة' : 'Transfer ref / note'}
-                  className="flex-1 min-w-[160px] px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  className="flex-1 min-w-[140px] px-3 py-2 rounded-xl border border-slate-300 text-sm sm:text-xs"
                 />
                 <button
                   type="button"

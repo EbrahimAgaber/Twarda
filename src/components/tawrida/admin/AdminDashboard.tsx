@@ -110,12 +110,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return () => unsubscribe();
   }, [onPublicDataChanged]);
 
+  const reportMutationError = (err: unknown, fallbackAr: string, fallbackEn: string) => {
+    const rawMsg = err instanceof Error ? err.message : '';
+    const msg = rawMsg.trim() || (lang === 'ar' ? fallbackAr : fallbackEn);
+    setErrorMsg(msg);
+  };
+
   const handleUpdateOrder = async (
     orderId: string,
     patch: { status?: OrderStatus; paymentStatus?: PaymentStatus }
   ) => {
-    const nextOrders = await TawridaStoreManager.updateOrder(orderId, patch, orders);
-    setOrders(nextOrders);
+    setErrorMsg('');
+    try {
+      const nextOrders = await TawridaStoreManager.updateOrder(orderId, patch, orders);
+      setOrders(nextOrders);
+    } catch (err) {
+      reportMutationError(err, 'تعذر تحديث حالة الطلب.', 'Failed to update order status.');
+      throw err;
+    }
   };
 
   const handleSaveOrderAdjustment = async (
@@ -123,37 +135,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     payload: { items: AdjustedOrderItemInput[]; adjustmentNote?: string },
     openInvoiceAfter: boolean
   ) => {
-    const result = await TawridaStoreManager.adjustOrderItems(
-      orderId,
-      payload,
-      orders
-    );
-    setOrders(result.orders);
-    setProducts(result.products);
-    setCreditAccounts(result.creditAccounts);
-    onPublicDataChanged(config, result.products);
-    setAdjustingOrder(null);
-    if (openInvoiceAfter) {
-      onOpenInvoice(result.order);
+    setErrorMsg('');
+    try {
+      const result = await TawridaStoreManager.adjustOrderItems(
+        orderId,
+        payload,
+        orders
+      );
+      setOrders(result.orders);
+      setProducts(result.products);
+      setCreditAccounts(result.creditAccounts);
+      onPublicDataChanged(config, result.products);
+      setAdjustingOrder(null);
+      if (openInvoiceAfter) {
+        onOpenInvoice(result.order);
+      }
+    } catch (err) {
+      reportMutationError(err, 'تعذر حفظ تعديل الطلب.', 'Failed to save order adjustment.');
+      throw err;
     }
   };
 
   const handleSaveProduct = async (product: WholesaleProduct) => {
-    const nextProducts = await TawridaStoreManager.saveProduct(product, products);
-    setProducts(nextProducts);
-    onPublicDataChanged(config, nextProducts);
+    setErrorMsg('');
+    try {
+      const nextProducts = await TawridaStoreManager.saveProduct(product, products);
+      setProducts(nextProducts);
+      onPublicDataChanged(config, nextProducts);
+    } catch (err) {
+      reportMutationError(err, 'تعذر حفظ الصنف على الخادم.', 'Failed to save product to server.');
+      throw err;
+    }
   };
 
   const handleBulkImport = async (imported: WholesaleProduct[]) => {
-    const nextProducts = await TawridaStoreManager.bulkImportProducts(imported, products);
-    setProducts(nextProducts);
-    onPublicDataChanged(config, nextProducts);
+    setErrorMsg('');
+    try {
+      const nextProducts = await TawridaStoreManager.bulkImportProducts(imported, products);
+      setProducts(nextProducts);
+      onPublicDataChanged(config, nextProducts);
+    } catch (err) {
+      reportMutationError(err, 'تعذر استيراد الأصناف.', 'Failed to import products.');
+      throw err;
+    }
   };
 
   const handleDeleteProduct = async (productId: string) => {
-    const nextProducts = await TawridaStoreManager.deleteProduct(productId, products);
-    setProducts(nextProducts);
-    onPublicDataChanged(config, nextProducts);
+    setErrorMsg('');
+    try {
+      const nextProducts = await TawridaStoreManager.deleteProduct(productId, products);
+      setProducts(nextProducts);
+      onPublicDataChanged(config, nextProducts);
+    } catch (err) {
+      reportMutationError(err, 'تعذر حذف الصنف من الخادم.', 'Failed to delete product from server.');
+      throw err;
+    }
+  };
+
+  const handleBulkDeleteProducts = async (productIds: string[]) => {
+    setErrorMsg('');
+    try {
+      const nextProducts = await TawridaStoreManager.bulkDeleteProducts(productIds, products);
+      setProducts(nextProducts);
+      onPublicDataChanged(config, nextProducts);
+    } catch (err) {
+      reportMutationError(
+        err,
+        'تعذر حذف الأصناف المحددة من الخادم.',
+        'Failed to delete selected products from server.'
+      );
+      throw err;
+    }
   };
 
   const handleUpsertCredit = async (payload: {
@@ -165,26 +217,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     notes?: string;
     regenerateVipToken?: boolean;
   }) => {
-    const nextAccounts = await TawridaStoreManager.saveCreditAccount(payload, creditAccounts);
-    setCreditAccounts(nextAccounts);
+    setErrorMsg('');
+    try {
+      const nextAccounts = await TawridaStoreManager.saveCreditAccount(payload, creditAccounts);
+      setCreditAccounts(nextAccounts);
+    } catch (err) {
+      reportMutationError(err, 'تعذر حفظ حساب الآجل.', 'Failed to save credit account.');
+      throw err;
+    }
   };
 
   const handleRecordPayment = async (
     accountId: string,
     payload: { amount: number; note?: string }
   ) => {
-    const nextAccounts = await TawridaStoreManager.logCreditPayment(
-      accountId,
-      payload,
-      creditAccounts
-    );
-    setCreditAccounts(nextAccounts);
+    setErrorMsg('');
+    try {
+      const nextAccounts = await TawridaStoreManager.logCreditPayment(
+        accountId,
+        payload,
+        creditAccounts
+      );
+      setCreditAccounts(nextAccounts);
+    } catch (err) {
+      reportMutationError(err, 'تعذر تسجيل الدفعة.', 'Failed to record payment.');
+      throw err;
+    }
   };
 
   const handleSaveConfig = async (next: StoreConfig) => {
-    const saved = await TawridaStoreManager.saveConfig(next);
-    setConfig(saved);
-    onPublicDataChanged(saved, products);
+    setErrorMsg('');
+    try {
+      const saved = await TawridaStoreManager.saveConfig(next);
+      setConfig(saved);
+      onPublicDataChanged(saved, products);
+    } catch (err) {
+      reportMutationError(err, 'تعذر حفظ الإعدادات.', 'Failed to save settings.');
+      throw err;
+    }
   };
 
   const handleLogout = async () => {
@@ -192,6 +262,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     await signOutAdmin();
     onSignedOut();
   };
+
+  const isSessionExpiredError = /401|unauth|session|expired|جلسة|انتهت|تسجيل الدخول/i.test(errorMsg);
 
   const newOrdersCount = orders.filter((o) => o.status === 'new').length;
   const pendingStopsCount = orders.filter(
@@ -208,18 +280,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   ];
 
   return (
-    <div className="min-h-dvh bg-[#F8FAFC] flex flex-col pt-header-safe print:pt-0">
+    <div className="min-h-dvh bg-[#F8FAFC] flex flex-col pt-header-safe print:pt-0 overflow-x-clip">
       {/* Admin Header */}
       <header className="fixed top-0 inset-x-0 z-40 bg-[#0F2942] text-white border-b border-white/10 pt-safe no-print overflow-x-clip">
-        <div className="max-w-7xl mx-auto px-3 sm:px-5 h-15 sm:h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-5 h-15 sm:h-16 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <TawridaLogo variant="horizontal" theme="dark" size="sm" />
-            <span className="hidden md:inline text-xs font-bold text-[#F59E0B] border-s border-white/20 ps-3">
+            <span className="hidden md:inline text-xs font-bold text-[#F59E0B] border-s border-white/20 ps-3 whitespace-nowrap">
               {lang === 'ar' ? 'إدارة المالك' : 'Owner Portal'}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={onToggleLang}
@@ -232,7 +304,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <button
               type="button"
               onClick={onBackToStore}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
               data-testid="admin-back-store-btn"
             >
               <Store className="w-3.5 h-3.5 text-[#34D399]" />
@@ -242,7 +314,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <button
               type="button"
               onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 text-xs font-bold cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{lang === 'ar' ? 'خروج' : 'Sign Out'}</span>
@@ -265,10 +337,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 setActiveTab('orders');
                 setLiveOrderAlert(null);
               }}
-              className="flex items-center gap-2.5 text-start cursor-pointer"
+              className="flex items-center gap-2.5 text-start cursor-pointer min-w-0"
             >
               <BellRing className="w-5 h-5 shrink-0" />
-              <span className="text-xs sm:text-sm font-bold">
+              <span className="text-xs sm:text-sm font-bold break-words">
                 {lang === 'ar'
                   ? `وصل طلب جديد من ${liveOrderAlert.restaurantName} (#${liveOrderAlert.orderNumber}) — الإجمالي ${formatSAR(liveOrderAlert.grandTotal, 'ar')}`
                   : `New order from ${liveOrderAlert.restaurantName} (#${liveOrderAlert.orderNumber}) — ${formatSAR(liveOrderAlert.grandTotal, 'en')}`}
@@ -277,7 +349,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <button
               type="button"
               onClick={() => setLiveOrderAlert(null)}
-              className="p-1 rounded-lg hover:bg-white/15 cursor-pointer"
+              className="p-1 rounded-lg hover:bg-white/15 cursor-pointer shrink-0"
               aria-label="Dismiss"
             >
               <X className="w-4 h-4" />
@@ -288,7 +360,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* Main Content */}
       <main
-        className={`max-w-7xl w-full mx-auto px-3 sm:px-5 py-5 space-y-5 flex-1 ${
+        className={`max-w-7xl w-full min-w-0 mx-auto px-3 sm:px-5 py-4 sm:py-5 space-y-4 sm:space-y-5 flex-1 ${
           qrPrintTarget ? 'no-print' : ''
         }`}
       >
@@ -301,7 +373,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap cursor-pointer border min-h-[42px] transition-colors ${
+                className={`inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap cursor-pointer border min-h-[42px] transition-colors shrink-0 ${
                   active
                     ? 'bg-[#0F2942] text-white border-[#0F2942]'
                     : 'bg-white text-[#0F172A] border-slate-200 hover:bg-slate-100'
@@ -321,8 +393,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </nav>
 
         {errorMsg && (
-          <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-bold">
-            {errorMsg}
+          <div
+            role="alert"
+            className="p-3.5 sm:p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-3"
+            data-testid="admin-dashboard-error"
+          >
+            <span className="break-words flex-1 min-w-[200px]">{errorMsg}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {isSessionExpiredError && (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer min-h-[34px]"
+                >
+                  {lang === 'ar' ? 'إعادة تسجيل الدخول' : 'Sign In Again'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setErrorMsg('')}
+                className="p-1.5 rounded-lg hover:bg-rose-100 text-rose-700 cursor-pointer"
+                aria-label="Dismiss error"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -362,6 +457,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 onSaveProduct={handleSaveProduct}
                 onBulkImport={handleBulkImport}
                 onDeleteProduct={handleDeleteProduct}
+                onBulkDeleteProducts={handleBulkDeleteProducts}
                 onSaveConfig={handleSaveConfig}
               />
             )}

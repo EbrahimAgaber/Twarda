@@ -9,6 +9,7 @@ import type {
 import { DEFAULT_STORE_CONFIG } from '../data/tawridaDefaults';
 import {
   adjustAdminOrderItems,
+  bulkDeleteAdminProducts,
   bulkImportAdminProducts,
   deleteAdminProduct,
   fetchAdminState,
@@ -22,6 +23,7 @@ import {
 import type { AdjustedOrderItemInput } from '../utils/tawridaLogic';
 import {
   auth,
+  bulkDeleteProductsFromFirestore,
   bulkSyncProductsToFirestore,
   deleteProductFromFirestore,
   isVerifiedOwnerAdmin,
@@ -70,6 +72,13 @@ function openTawridaIDB(): Promise<IDBDatabase> {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+function toSyncError(err: unknown, fallbackAr: string): Error {
+  if (err instanceof Error && err.message.trim()) {
+    return err;
+  }
+  return new Error(fallbackAr);
 }
 
 export class TawridaStoreManager {
@@ -174,7 +183,7 @@ export class TawridaStoreManager {
           this.writeCachedConfig(merged);
           callbacks.onConfig(merged);
         }
-        if (Array.isArray(payload.products) && payload.products.length > 0 && !receivedFirestoreProducts) {
+        if (Array.isArray(payload.products) && !receivedFirestoreProducts) {
           void this.writeCachedProducts(payload.products);
           callbacks.onProducts(payload.products);
         }
@@ -286,8 +295,18 @@ export class TawridaStoreManager {
       if (!active || isVerifiedOwnerAdmin(auth.currentUser)) return;
       fetchAdminState()
         .then((state) => {
-          if (!active || !Array.isArray(state?.orders)) return;
-          handleOrdersSnapshot(state.orders);
+          if (!active || !state) return;
+          if (state.config) {
+            this.writeCachedConfig(state.config);
+            callbacks.onConfig(state.config);
+          }
+          if (Array.isArray(state.products)) {
+            void this.writeCachedProducts(state.products);
+            callbacks.onProducts(state.products);
+          }
+          if (Array.isArray(state.orders)) {
+            handleOrdersSnapshot(state.orders);
+          }
         })
         .catch(() => {});
     }, 12_000);
@@ -300,7 +319,8 @@ export class TawridaStoreManager {
   }
 
   // =========================================================================
-  // MUTATIONS (Write to Firestore + Authoritative Server API + IndexedDB)
+  // MUTATIONS (Write to Authoritative Server API + Firestore + IndexedDB)
+  // Never fake success when BOTH server and Firestore fail!
   // =========================================================================
 
   static async saveProduct(
@@ -312,21 +332,42 @@ export class TawridaStoreManager {
       updatedAt: new Date().toISOString(),
     };
 
+    let savedProduct = clean;
     let updatedList: WholesaleProduct[] = [
       clean,
       ...currentProducts.filter((p) => p.id !== clean.id),
     ];
+    let serverSaved = false;
+    let serverError: unknown = null;
 
     try {
       const res = await upsertAdminProduct(clean);
+      savedProduct = res.product;
       updatedList = res.products;
-    } catch {
-      // Static Firebase Hosting fallback: persist directly to Firestore
+      serverSaved = true;
+    } catch (err) {
+      serverError = err;
     }
 
-    await syncProductToFirestore(clean).catch((err) =>
-      console.warn('Firestore product write notice:', err)
-    );
+    let firestoreSaved = false;
+    let firestoreError: unknown = null;
+    if (isVerifiedOwnerAdmin(auth.currentUser)) {
+      try {
+        await syncProductToFirestore(savedProduct);
+        firestoreSaved = true;
+      } catch (err) {
+        firestoreError = err;
+        console.warn('Firestore product write notice:', err);
+      }
+    }
+
+    if (!serverSaved && !firestoreSaved) {
+      throw toSyncError(
+        serverError || firestoreError,
+        'تعذر حفظ الصنف على الخادم. يرجى التحقق من الاتصال أو إعادة تسجيل الدخول.'
+      );
+    }
+
     await this.writeCachedProducts(updatedList);
     return updatedList;
   }
@@ -335,6 +376,8 @@ export class TawridaStoreManager {
     imported: WholesaleProduct[],
     currentProducts: WholesaleProduct[]
   ): Promise<WholesaleProduct[]> {
+    if (imported.length === 0) return currentProducts;
+
     let updatedList = [...currentProducts];
     const map = new Map(updatedList.map((p) => [p.id, p]));
     for (const item of imported) {
@@ -342,19 +385,46 @@ export class TawridaStoreManager {
     }
     updatedList = Array.from(map.values());
 
+    let serverSaved = false;
+    let serverError: unknown = null;
+    const canonicalSaved: WholesaleProduct[] = [];
+
     try {
       const CHUNK_SIZE = 250;
       for (let i = 0; i < imported.length; i += CHUNK_SIZE) {
         const res = await bulkImportAdminProducts(imported.slice(i, i + CHUNK_SIZE));
         updatedList = res.products;
+        if (Array.isArray(res.savedProducts)) {
+          canonicalSaved.push(...res.savedProducts);
+        }
       }
-    } catch {
-      // Static Firebase Hosting fallback
+      serverSaved = true;
+    } catch (err) {
+      serverError = err;
     }
 
-    await bulkSyncProductsToFirestore(imported).catch((err) =>
-      console.warn('Firestore bulk write notice:', err)
-    );
+    let firestoreSaved = false;
+    let firestoreError: unknown = null;
+    if (isVerifiedOwnerAdmin(auth.currentUser)) {
+      // Always sync the canonical server-saved products (same IDs) when server succeeded
+      // so client Firestore never creates duplicate IDs!
+      const toSync = serverSaved && canonicalSaved.length > 0 ? canonicalSaved : imported;
+      try {
+        await bulkSyncProductsToFirestore(toSync);
+        firestoreSaved = true;
+      } catch (err) {
+        firestoreError = err;
+        console.warn('Firestore bulk write notice:', err);
+      }
+    }
+
+    if (!serverSaved && !firestoreSaved) {
+      throw toSyncError(
+        serverError || firestoreError,
+        'تعذر استيراد الأصناف إلى الخادم. يرجى التحقق من الاتصال أو إعادة تسجيل الدخول.'
+      );
+    }
+
     await this.writeCachedProducts(updatedList);
     return updatedList;
   }
@@ -364,17 +434,84 @@ export class TawridaStoreManager {
     currentProducts: WholesaleProduct[]
   ): Promise<WholesaleProduct[]> {
     let updatedList = currentProducts.filter((p) => p.id !== productId);
+    let serverSaved = false;
+    let serverError: unknown = null;
 
     try {
       const res = await deleteAdminProduct(productId);
       updatedList = res.products;
-    } catch {
-      // Static Firebase Hosting fallback
+      serverSaved = true;
+    } catch (err) {
+      serverError = err;
     }
 
-    await deleteProductFromFirestore(productId).catch((err) =>
-      console.warn('Firestore delete notice:', err)
+    let firestoreSaved = false;
+    let firestoreError: unknown = null;
+    if (isVerifiedOwnerAdmin(auth.currentUser)) {
+      try {
+        await deleteProductFromFirestore(productId);
+        firestoreSaved = true;
+      } catch (err) {
+        firestoreError = err;
+        console.warn('Firestore delete notice:', err);
+      }
+    }
+
+    if (!serverSaved && !firestoreSaved) {
+      throw toSyncError(
+        serverError || firestoreError,
+        'تعذر حذف الصنف من الخادم. يرجى إعادة تسجيل الدخول والمحاولة مجدداً.'
+      );
+    }
+
+    await this.writeCachedProducts(updatedList);
+    return updatedList;
+  }
+
+  static async bulkDeleteProducts(
+    productIds: string[],
+    currentProducts: WholesaleProduct[]
+  ): Promise<WholesaleProduct[]> {
+    const uniqueIds = Array.from(
+      new Set(productIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
     );
+    if (uniqueIds.length === 0) return currentProducts;
+
+    const idSet = new Set(uniqueIds);
+    let updatedList = currentProducts.filter((p) => !idSet.has(p.id));
+    let serverSaved = false;
+    let serverError: unknown = null;
+
+    try {
+      const CHUNK_SIZE = 250;
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const res = await bulkDeleteAdminProducts(uniqueIds.slice(i, i + CHUNK_SIZE));
+        updatedList = res.products;
+      }
+      serverSaved = true;
+    } catch (err) {
+      serverError = err;
+    }
+
+    let firestoreSaved = false;
+    let firestoreError: unknown = null;
+    if (isVerifiedOwnerAdmin(auth.currentUser)) {
+      try {
+        await bulkDeleteProductsFromFirestore(uniqueIds);
+        firestoreSaved = true;
+      } catch (err) {
+        firestoreError = err;
+        console.warn('Firestore bulk delete notice:', err);
+      }
+    }
+
+    if (!serverSaved && !firestoreSaved) {
+      throw toSyncError(
+        serverError || firestoreError,
+        'تعذر حذف الأصناف المحددة من الخادم. يرجى إعادة تسجيل الدخول والمحاولة مجدداً.'
+      );
+    }
+
     await this.writeCachedProducts(updatedList);
     return updatedList;
   }
@@ -395,18 +532,38 @@ export class TawridaStoreManager {
       updatedAt: now,
     };
 
+    let serverSaved = false;
+    let serverError: unknown = null;
     try {
       const res = await updateAdminOrder(orderId, patch);
       updatedOrder = res.order;
-    } catch {
-      // Static Firebase Hosting fallback
+      serverSaved = true;
+    } catch (err) {
+      serverError = err;
     }
 
-    await updateOrderInFirestore(orderId, {
-      status: updatedOrder.status,
-      paymentStatus: updatedOrder.paymentStatus,
-      updatedAt: updatedOrder.updatedAt,
-    }).catch((err) => console.warn('Firestore order update notice:', err));
+    let firestoreSaved = false;
+    let firestoreError: unknown = null;
+    if (isVerifiedOwnerAdmin(auth.currentUser)) {
+      try {
+        await updateOrderInFirestore(orderId, {
+          status: updatedOrder.status,
+          paymentStatus: updatedOrder.paymentStatus,
+          updatedAt: updatedOrder.updatedAt,
+        });
+        firestoreSaved = true;
+      } catch (err) {
+        firestoreError = err;
+        console.warn('Firestore order update notice:', err);
+      }
+    }
+
+    if (!serverSaved && !firestoreSaved) {
+      throw toSyncError(
+        serverError || firestoreError,
+        'تعذر تحديث حالة الطلب على الخادم. يرجى إعادة تسجيل الدخول والمحاولة مجدداً.'
+      );
+    }
 
     return currentOrders.map((o) => (o.id === orderId ? updatedOrder! : o));
   }
@@ -450,15 +607,36 @@ export class TawridaStoreManager {
 
   static async saveConfig(nextConfig: StoreConfig): Promise<StoreConfig> {
     let saved = { ...nextConfig, updatedAt: new Date().toISOString() };
+    let serverSaved = false;
+    let serverError: unknown = null;
+
     try {
       const res = await saveAdminConfig(saved);
       saved = res.config;
-    } catch {
-      // Static Firebase Hosting fallback
+      serverSaved = true;
+    } catch (err) {
+      serverError = err;
     }
-    await syncConfigToFirestore(saved).catch((err) =>
-      console.warn('Firestore config write notice:', err)
-    );
+
+    let firestoreSaved = false;
+    let firestoreError: unknown = null;
+    if (isVerifiedOwnerAdmin(auth.currentUser)) {
+      try {
+        await syncConfigToFirestore(saved);
+        firestoreSaved = true;
+      } catch (err) {
+        firestoreError = err;
+        console.warn('Firestore config write notice:', err);
+      }
+    }
+
+    if (!serverSaved && !firestoreSaved) {
+      throw toSyncError(
+        serverError || firestoreError,
+        'تعذر حفظ إعدادات المتجر على الخادم. يرجى إعادة تسجيل الدخول والمحاولة مجدداً.'
+      );
+    }
+
     this.writeCachedConfig(saved);
     return saved;
   }

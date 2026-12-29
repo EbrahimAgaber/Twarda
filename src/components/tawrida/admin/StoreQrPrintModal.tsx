@@ -187,7 +187,7 @@ export const StoreQrPrintModal: React.FC<StoreQrPrintModalProps> = ({
           <div
             className={`tawrida-qr-poster bg-white text-[#0F172A] shadow-sm overflow-hidden flex flex-col justify-between ${
               isStandee
-                ? 'tawrida-qr-standee w-[396px] min-h-[560px] rounded-2xl border-2 border-dashed border-slate-300'
+                ? 'tawrida-qr-standee w-full max-w-[396px] min-h-[560px] rounded-2xl border-2 border-dashed border-slate-300'
                 : 'tawrida-qr-a4 w-full max-w-[740px] min-h-[960px] rounded-2xl border border-slate-200'
             }`}
           >

@@ -57,6 +57,10 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
+              urlPattern: /\/api\/tawrida\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
               urlPattern: /\/(images\/catalog|api\/media)\/.*/i,
               handler: 'CacheFirst',
               options: {

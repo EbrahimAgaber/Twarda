@@ -1294,3 +1294,159 @@ export function formatSAR(amount: number, lang: Lang = 'ar'): string {
   return lang === 'ar' ? `${formatted} ر.س` : `SAR ${formatted}`;
 }
 
+export interface DuplicateProductGroup {
+  key: string;
+  reason: 'sku' | 'name_unit';
+  label: string;
+  keep: WholesaleProduct;
+  /** Extra duplicate copies to remove (excludes `keep`) */
+  duplicates: WholesaleProduct[];
+  /** All products in this duplicate group (`[keep, ...duplicates]`) */
+  all: WholesaleProduct[];
+}
+
+export interface DuplicateProductsReport {
+  groups: DuplicateProductGroup[];
+  /** Total number of extra duplicate products that can be deleted while keeping 1 copy per group */
+  extraDuplicateCount: number;
+  /** IDs of all extra duplicate products (excludes the kept primary copy of each group) */
+  extraDuplicateIds: string[];
+  /** Set of all product IDs belonging to any duplicate group (both kept and extra) */
+  allDuplicateMemberIds: Set<string>;
+}
+
+function comparePreferredProduct(a: WholesaleProduct, b: WholesaleProduct): number {
+  // 1. Prefer active products
+  if (a.active !== b.active) return a.active ? -1 : 1;
+  // 2. Prefer in-stock products
+  if (a.inStock !== b.inStock) return a.inStock ? -1 : 1;
+  // 3. Prefer products with a custom/non-empty imageUrl
+  const aHasImg = Boolean(a.imageUrl && a.imageUrl.trim());
+  const bHasImg = Boolean(b.imageUrl && b.imageUrl.trim());
+  if (aHasImg !== bHasImg) return aHasImg ? -1 : 1;
+  // 4. Prefer most recently updated
+  const timeCmp = (b.updatedAt || '').localeCompare(a.updatedAt || '');
+  if (timeCmp !== 0) return timeCmp;
+  // 5. Deterministic tie-breaker by id
+  return (a.id || '').localeCompare(b.id || '');
+}
+
+/**
+ * Pure duplicate-detection helper for the admin catalog.
+ * Groups duplicate products that share either:
+ * - the same normalized SKU, OR
+ * - the same normalized Arabic name + wholesale unit.
+ * Picks the best primary copy (`keep`) in each group and lists the remaining copies in `duplicates`.
+ */
+export function findDuplicateProducts(
+  products: WholesaleProduct[]
+): DuplicateProductsReport {
+  if (!Array.isArray(products) || products.length < 2) {
+    return {
+      groups: [],
+      extraDuplicateCount: 0,
+      extraDuplicateIds: [],
+      allDuplicateMemberIds: new Set<string>(),
+    };
+  }
+
+  const n = products.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => {
+    let root = x;
+    while (parent[root] !== root) root = parent[root];
+    let cur = x;
+    while (cur !== root) {
+      const next = parent[cur];
+      parent[cur] = root;
+      cur = next;
+    }
+    return root;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const skuFirstIdx = new Map<string, number>();
+  const nameUnitFirstIdx = new Map<string, number>();
+  const matchedBySku = new Set<number>();
+
+  for (let i = 0; i < n; i++) {
+    const p = products[i];
+    const normSku = (p.sku || '').trim().toLowerCase();
+    if (normSku) {
+      const prev = skuFirstIdx.get(normSku);
+      if (prev !== undefined) {
+        union(prev, i);
+        matchedBySku.add(prev);
+        matchedBySku.add(i);
+      } else {
+        skuFirstIdx.set(normSku, i);
+      }
+    }
+
+    const normName = normalizeArabicText(p.nameAr || p.nameEn || '');
+    const normUnit = (p.unit || '').trim().toLowerCase();
+    if (normName) {
+      const nameUnitKey = `${normName}::${normUnit}`;
+      const prev = nameUnitFirstIdx.get(nameUnitKey);
+      if (prev !== undefined) {
+        union(prev, i);
+      } else {
+        nameUnitFirstIdx.set(nameUnitKey, i);
+      }
+    }
+  }
+
+  const buckets = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const root = find(i);
+    const list = buckets.get(root);
+    if (list) list.push(i);
+    else buckets.set(root, [i]);
+  }
+
+  const groups: DuplicateProductGroup[] = [];
+  const extraDuplicateIds: string[] = [];
+  const allDuplicateMemberIds = new Set<string>();
+
+  for (const indices of buckets.values()) {
+    if (indices.length < 2) continue;
+
+    const hasSkuMatch = indices.some((idx) => matchedBySku.has(idx));
+    const items = indices.map((idx) => products[idx]).sort(comparePreferredProduct);
+    const keep = items[0];
+    const duplicates = items.slice(1);
+
+    const normName = normalizeArabicText(keep.nameAr || keep.nameEn || '');
+    const normSku = (keep.sku || '').trim().toLowerCase();
+    const key = hasSkuMatch ? `sku:${normSku || keep.id}` : `name:${normName}:${keep.unit}`;
+    const label = keep.nameAr || keep.nameEn || keep.sku;
+
+    groups.push({
+      key,
+      reason: hasSkuMatch ? 'sku' : 'name_unit',
+      label,
+      keep,
+      duplicates,
+      all: items,
+    });
+
+    allDuplicateMemberIds.add(keep.id);
+    for (const dup of duplicates) {
+      extraDuplicateIds.push(dup.id);
+      allDuplicateMemberIds.add(dup.id);
+    }
+  }
+
+  groups.sort((a, b) => b.duplicates.length - a.duplicates.length || a.label.localeCompare(b.label));
+
+  return {
+    groups,
+    extraDuplicateCount: extraDuplicateIds.length,
+    extraDuplicateIds,
+    allDuplicateMemberIds,
+  };
+}

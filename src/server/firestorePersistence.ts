@@ -229,6 +229,92 @@ export async function deleteProductFromCloud(productId: string): Promise<void> {
   await batch.commit();
 }
 
+export async function bulkDeleteProductsFromCloud(productIds: string[]): Promise<void> {
+  const fsDb = getAdminFirestore();
+  if (!fsDb || productIds.length === 0) return;
+
+  // Each product deletes 2 docs (products + productSecrets), keep batches <= 200 products (400 ops)
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < productIds.length; i += CHUNK_SIZE) {
+    const chunk = productIds.slice(i, i + CHUNK_SIZE);
+    const batch = fsDb.batch();
+    for (const productId of chunk) {
+      batch.delete(fsDb.collection('products').doc(productId));
+      batch.delete(fsDb.collection('productSecrets').doc(productId));
+    }
+    await batch.commit();
+  }
+}
+
+export async function loadProductsAndConfigFromFirestore(): Promise<{
+  config: StoreConfig;
+  products: WholesaleProduct[];
+} | null> {
+  const fsDb = getAdminFirestore();
+  if (!fsDb) return null;
+
+  try {
+    const [cfgSnap, productsSnap, secretsSnap] = await Promise.all([
+      fsDb.collection('config').doc('store').get(),
+      fsDb.collection('products').limit(1000).get(),
+      fsDb.collection('productSecrets').limit(1000).get(),
+    ]);
+
+    const config: StoreConfig = cfgSnap.exists
+      ? { ...DEFAULT_STORE_CONFIG, ...(cfgSnap.data() as Partial<StoreConfig>) }
+      : { ...DEFAULT_STORE_CONFIG };
+
+    const secretCostMap = new Map<string, number>();
+    secretsSnap.forEach((docSnap) => {
+      const data = docSnap.data() as { costPrice?: unknown };
+      if (typeof data.costPrice === 'number' && Number.isFinite(data.costPrice)) {
+        secretCostMap.set(docSnap.id, data.costPrice);
+      }
+    });
+
+    const products: WholesaleProduct[] = productsSnap.docs.map((d) => {
+      const base = d.data() as WholesaleProduct;
+      const secretCost = secretCostMap.get(d.id);
+      if (secretCost !== undefined) {
+        return { ...base, costPrice: secretCost };
+      }
+      return base;
+    });
+    products.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+    return { config, products };
+  } catch (err) {
+    console.error('Firestore catalog refresh failed:', err);
+    return null;
+  }
+}
+
+export async function loadSessionSecretFromCloud(): Promise<string | null> {
+  const fsDb = getAdminFirestore();
+  if (!fsDb) return null;
+  try {
+    const snap = await fsDb.collection('adminMeta').doc('session').get();
+    if (!snap.exists) return null;
+    const data = snap.data() as { secret?: unknown };
+    return typeof data.secret === 'string' && data.secret.length >= 32 ? data.secret : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSessionSecretToCloud(secret: string): Promise<void> {
+  const fsDb = getAdminFirestore();
+  if (!fsDb) return;
+  try {
+    await fsDb.collection('adminMeta').doc('session').set({
+      secret,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn('Could not persist session secret to Firestore:', err);
+  }
+}
+
 export async function saveOrderToCloud(order: B2BOrder): Promise<void> {
   const fsDb = getAdminFirestore();
   if (!fsDb) return;
@@ -299,3 +385,4 @@ export async function getMediaFromCloud(
     buffer: Buffer.from(docData.data, 'base64'),
   };
 }
+
