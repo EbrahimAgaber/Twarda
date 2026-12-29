@@ -25,7 +25,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ lang }) => {
       <button
         type="button"
         onClick={handleClick}
-        className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-white/20 text-white/95 hover:bg-white/10 text-xs font-semibold transition-colors cursor-pointer min-h-[38px]"
+        className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-2 rounded-lg border border-white/20 text-white/95 hover:bg-white/10 text-xs font-semibold transition-colors cursor-pointer min-h-[38px] shrink-0"
         aria-label={lang === 'ar' ? 'تثبيت تطبيق توريدة' : 'Install Tawrida App'}
       >
         <Download className="w-3.5 h-3.5 text-[#34D399]" />

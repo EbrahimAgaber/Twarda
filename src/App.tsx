@@ -356,9 +356,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
-      <OfflineIndicator lang={lang} />
-      <CutoffBanner config={config} lang={lang} />
+    <div className="min-h-dvh bg-[#F8FAFC] text-[#0F172A] flex flex-col pt-header-safe print:pt-0">
       <TawridaHeader
         lang={lang}
         onToggleLang={toggleLang}
@@ -369,6 +367,8 @@ export default function App() {
         onNavigateAdmin={() => navigateTo('admin')}
         onNavigateHome={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
       />
+      <OfflineIndicator lang={lang} />
+      <CutoffBanner config={config} lang={lang} />
 
       <main className="no-print max-w-7xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-4 sm:space-y-5 flex-1 pb-24 sm:pb-10">
         {/* Compact B2B Store Heading */}
@@ -381,8 +381,8 @@ export default function App() {
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
               {lang === 'ar'
-                ? `${config.cityAr} · توصيل صباحي مباشر · فوترة ZATCA`
-                : `${config.cityEn} · Direct morning delivery · ZATCA invoicing`}
+                ? `${config.cityAr} · توصيل صباحي مباشر`
+                : `${config.cityEn} · Direct morning delivery`}
             </p>
           </div>
           {config.supportPhone && (

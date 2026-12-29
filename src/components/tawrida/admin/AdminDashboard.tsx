@@ -205,9 +205,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   ];
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+    <div className="min-h-dvh bg-[#F8FAFC] flex flex-col pt-header-safe print:pt-0">
       {/* Admin Header */}
-      <header className="sticky top-0 z-40 bg-[#0F2942] text-white border-b border-white/10 no-print">
+      <header className="fixed top-0 inset-x-0 z-40 bg-[#0F2942] text-white border-b border-white/10 pt-safe no-print overflow-x-clip">
         <div className="max-w-7xl mx-auto px-3 sm:px-5 h-15 sm:h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <TawridaLogo variant="horizontal" theme="dark" size="sm" />
