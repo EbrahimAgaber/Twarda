@@ -20,6 +20,7 @@ import {
   normalizePhoneKey,
   paginateItems,
   parseBulkTiersString,
+  parseTawridaCatalogCsv,
   recalculateAdjustedOrder,
   slugifyCategoryId,
 } from './tawridaLogic';
@@ -455,3 +456,29 @@ test('driver run sheet summary and GPS/WhatsApp links compute accurately', () =>
   const waUrl = buildDriverOnTheWayWhatsAppUrl(SAMPLE_ORDERS[1], DEFAULT_STORE_CONFIG, 'ar');
   assert.ok(waUrl.startsWith('https://wa.me/966507731294?text='));
 });
+
+test('parseTawridaCatalogCsv parses external POS CSV format with Drive images and Arabic units', () => {
+  const csv = [
+    'ID,Product_Name,Price,Unit_ID,Unit,Quantity,Image_URL',
+    '1000056,طماطم كرزي,20.0,3,Foam Crate (فلين),1000,https://drive.google.com/uc?export=view&id=1t6YXCccqMKzU2Rt9PEu1B4JNyVezwUFA',
+    '1000080,زنجبيل,20.0,7,Weight / Kg (وزن / كيلو),500,https://drive.google.com/uc?export=view&id=1N_LxRX3ZHSX1SU5iyKwaWN49OnZHz9v_',
+    '1000128,موز كرتون صغير عادي,20.0,6,Carton (كرتون),1000,https://drive.google.com/uc?export=view&id=1FAgFLhfEYJaX6tUqfykeF1OHpYVTkWeQ',
+  ].join('\r\n');
+
+  const items = parseTawridaCatalogCsv(csv);
+  assert.equal(items.length, 3);
+  assert.equal(items[0].sku, '1000056');
+  assert.equal(items[0].nameAr, 'طماطم كرزي');
+  assert.equal(items[0].price, 20);
+  assert.equal(items[0].unit, 'crate');
+  assert.equal(items[0].packSpecsAr, 'فلين');
+  assert.equal(items[0].category, 'produce');
+  assert.equal(items[0].stockQuantity, 1000);
+  assert.equal(
+    items[0].imageUrl,
+    'https://lh3.googleusercontent.com/d/1t6YXCccqMKzU2Rt9PEu1B4JNyVezwUFA=w800'
+  );
+  assert.equal(items[1].unit, 'kg');
+  assert.equal(items[2].unit, 'carton');
+});
+

@@ -39,6 +39,7 @@ import {
   normalizeArabicText,
   paginateItems,
   parseBulkTiersString,
+  parseTawridaCatalogCsv,
   sanitizeBulkTiers,
   slugifyCategoryId,
 } from '../../../utils/tawridaLogic';
@@ -71,30 +72,6 @@ const QUICK_GALLERY_PRESETS = [
 
 const BUILTIN_CATEGORY_IDS = new Set(['disposables', 'cleaning', 'produce']);
 
-function parseCsvLine(line: string): string[] {
-  const result: string[] = [];
-  let current = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === ',' && !inQuotes) {
-      result.push(current.trim());
-      current = '';
-    } else {
-      current += ch;
-    }
-  }
-  result.push(current.trim());
-  return result;
-}
-
 export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
   products,
   config,
@@ -113,6 +90,8 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
   const [editingProduct, setEditingProduct] = useState<WholesaleProduct | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const [importingCsv, setImportingCsv] = useState(false);
+  const [csvError, setCsvError] = useState('');
   const [feedback, setFeedback] = useState('');
 
   // Custom Categories Manager panel state
@@ -233,20 +212,50 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
     }
   };
 
-  const triggerDownload = (content: string, filename: string) => {
+  const triggerDownload = async (content: string, filename: string) => {
+    setCsvError('');
     const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+
+    // On iOS Safari / standalone PWA, native share sheet lets the user immediately Save to Files / AirDrop / WhatsApp
+    try {
+      const isTouchDevice =
+        typeof navigator !== 'undefined' &&
+        (/iPad|iPhone|iPod/i.test(navigator.userAgent) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+      if (isTouchDevice && typeof File !== 'undefined' && typeof navigator.share === 'function') {
+        const file = new File([blob], filename, { type: 'text/csv;charset=utf-8' });
+        if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: filename });
+          flashMessage(
+            lang === 'ar' ? `تم تجهيز الملف ${filename}` : `Shared ${filename}`
+          );
+          return;
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
+      // Fall through to standard anchor download
+    }
+
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    // Delay revocation so Safari / mobile WebKit can start the download
+    window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
+    flashMessage(
+      lang === 'ar' ? `تم تحميل ${filename}` : `Downloaded ${filename}`
+    );
   };
 
   const handleExportCsv = () => {
-    triggerDownload(exportTawridaCatalogCsv(products), 'tawrida-catalog.csv');
+    void triggerDownload(exportTawridaCatalogCsv(products), 'tawrida-catalog.csv');
   };
 
   const handleDownloadTemplate = () => {
@@ -258,85 +267,46 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
         'TW-CLN-001,صابون صحون مركز 4×5 لتر,Dish Soap 4x5L,cleaning,carton,4 جوالين × 5 لتر,4 x 5L jugs,80,,58,5:74,1,40,yes,/images/catalog/cleaning-supplies.jpg',
         'TW-PRD-001,طماطم بلدي طازج صندوق 7 كجم,Fresh Local Tomatoes 7kg,produce,crate,صندوق 7 كجم,7kg crate,32,,24,,1,60,yes,/images/catalog/fresh-vegetables.jpg',
       ].join('\r\n');
-    triggerDownload(template, 'tawrida-import-template.csv');
+    void triggerDownload(template, 'tawrida-import-template.csv');
   };
 
   const handleImportCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setCsvError('');
+    setImportingCsv(true);
     try {
       const text = await file.text();
-      const lines = text
-        .replace(/^\uFEFF/, '')
-        .split(/\r?\n/)
-        .filter((l) => l.trim().length > 0);
-      if (lines.length < 2) return;
+      const parsed = parseTawridaCatalogCsv(text, {
+        defaultCategory: category !== 'all' ? category : 'disposables',
+      });
 
-      const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
-      const col = (name: string) => headers.indexOf(name);
-      const parsed: WholesaleProduct[] = [];
-
-      for (let i = 1; i < lines.length; i++) {
-        const cells = parseCsvLine(lines[i]);
-        const sku = (cells[col('sku')] || `TW-SKU-${Date.now()}-${i}`).trim();
-        const nameAr = (cells[col('name_ar')] || cells[col('name')] || '').trim();
-        const nameEn = (cells[col('name_en')] || nameAr).trim();
-        if (!nameAr) continue;
-
-        const rawCat = (cells[col('category')] || 'disposables').trim();
-        const cat = /^[a-zA-Z0-9_\-]+$/.test(rawCat) ? rawCat : slugifyCategoryId(rawCat);
-        const rawUnit = (cells[col('unit')] || 'carton').trim() as WholesaleUnit;
-        const unit: WholesaleUnit = rawUnit in WHOLESALE_UNITS ? rawUnit : 'carton';
-        const rawPriceStr = (cells[col('price')] ?? '').trim();
-        const rawPriceNum = rawPriceStr === '' ? NaN : Number(rawPriceStr);
-        const price = Number.isFinite(rawPriceNum) && rawPriceNum >= 0 ? rawPriceNum : 10;
-        const rawSale = Number(cells[col('sale_price')]);
-        const salePrice = Number.isFinite(rawSale) && rawSale > 0 && rawSale < price ? rawSale : undefined;
-        const rawCost = Number(cells[col('cost_price')]);
-        const costPrice = Number.isFinite(rawCost) && rawCost >= 0 && cells[col('cost_price')] ? rawCost : undefined;
-        const bulkTiers = parseBulkTiersString(cells[col('bulk_tiers')]);
-        const rawStockStr = (cells[col('stock')] ?? '').trim();
-        const rawStockNum = rawStockStr === '' ? NaN : Number(rawStockStr);
-        const stockQuantity = Number.isFinite(rawStockNum) ? Math.max(0, Math.floor(rawStockNum)) : 50;
-        const moq = Math.max(1, Math.floor(Number(cells[col('moq')]) || 1));
-        const safeId = `prod_${sku.toLowerCase().replace(/[^a-z0-9_-]/g, '') || `${Date.now()}_${i}`}`;
-
-        parsed.push({
-          id: safeId,
-          sku,
-          nameAr,
-          nameEn,
-          category: cat,
-          unit,
-          unitLabelAr: WHOLESALE_UNITS[unit].ar,
-          unitLabelEn: WHOLESALE_UNITS[unit].en,
-          packSpecsAr: cells[col('pack_specs_ar')] || WHOLESALE_UNITS[unit].ar,
-          packSpecsEn: cells[col('pack_specs_en')] || WHOLESALE_UNITS[unit].en,
-          price,
-          ...(salePrice ? { salePrice } : {}),
-          ...(costPrice !== undefined ? { costPrice } : {}),
-          ...(bulkTiers.length > 0 ? { bulkTiers } : {}),
-          moq,
-          stockQuantity,
-          inStock: stockQuantity > 0,
-          active: (cells[col('active')] || 'yes').toLowerCase() !== 'no',
-          imageUrl:
-            cells[col('image_url')] ||
-            DEFAULT_IMAGE_BY_CATEGORY[cat] ||
-            '/images/catalog/takeaway-packaging.jpg',
-          updatedAt: new Date().toISOString(),
-        });
-      }
-
-      if (parsed.length > 0) {
-        await onBulkImport(parsed);
-        flashMessage(
+      if (parsed.length === 0) {
+        setCsvError(
           lang === 'ar'
-            ? `تم استيراد ${parsed.length} صنف وحفظها في السحابة`
-            : `Imported & synced ${parsed.length} items`
+            ? 'تعذر قراءة أي أصناف صالحة من ملف CSV. تأكد أن الصف الأول يحتوي على عناوين الأعمدة مثل (Product_Name / name_ar) و(Price).'
+            : 'No valid products found in CSV. Ensure the header row includes name columns (Product_Name / name_ar) and Price.'
         );
+        return;
       }
+
+      await onBulkImport(parsed);
+      setPage(1);
+      flashMessage(
+        lang === 'ar'
+          ? `تم استيراد ${parsed.length} صنف وحفظها بنجاح`
+          : `Imported & synced ${parsed.length} items`
+      );
+    } catch (err) {
+      setCsvError(
+        err instanceof Error
+          ? err.message
+          : lang === 'ar'
+            ? 'حدث خطأ أثناء استيراد ملف CSV. يرجى المحاولة مجدداً.'
+            : 'Failed to import CSV file. Please try again.'
+      );
     } finally {
+      setImportingCsv(false);
       e.target.value = '';
     }
   };
@@ -478,17 +448,34 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
 
   return (
     <div className="space-y-4" data-testid="admin-catalog-tab">
-      {/* Hidden CSV Input */}
+      {/* Hidden CSV Input (broad accept for iOS Files app compatibility) */}
       <input
         ref={fileInputRef}
         type="file"
-        accept=".csv,text/csv"
+        accept=".csv,text/csv,text/plain,application/csv,application/vnd.ms-excel"
         onChange={handleImportCsv}
         className="hidden"
       />
 
       {/* Toolbar */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+        {csvError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold"
+          >
+            <span>{csvError}</span>
+            <button
+              type="button"
+              onClick={() => setCsvError('')}
+              className="p-1 rounded-lg hover:bg-rose-100 cursor-pointer"
+              aria-label="Dismiss"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
@@ -547,12 +534,21 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
 
             <button
               type="button"
+              disabled={importingCsv}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-xs font-bold text-[#0F2942] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-300 text-xs font-bold text-[#0F2942] cursor-pointer"
               data-testid="admin-import-csv-btn"
             >
               <Upload className="w-3.5 h-3.5 text-[#059669]" />
-              <span>{lang === 'ar' ? 'استيراد CSV' : 'Import CSV'}</span>
+              <span>
+                {importingCsv
+                  ? lang === 'ar'
+                    ? 'جاري الاستيراد...'
+                    : 'Importing...'
+                  : lang === 'ar'
+                    ? 'استيراد CSV'
+                    : 'Import CSV'}
+              </span>
             </button>
 
             {products.length > 0 && (

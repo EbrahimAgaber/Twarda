@@ -343,8 +343,11 @@ export class TawridaStoreManager {
     updatedList = Array.from(map.values());
 
     try {
-      const res = await bulkImportAdminProducts(imported);
-      updatedList = res.products;
+      const CHUNK_SIZE = 250;
+      for (let i = 0; i < imported.length; i += CHUNK_SIZE) {
+        const res = await bulkImportAdminProducts(imported.slice(i, i + CHUNK_SIZE));
+        updatedList = res.products;
+      }
     } catch {
       // Static Firebase Hosting fallback
     }

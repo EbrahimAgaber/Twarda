@@ -11,7 +11,9 @@ import {
   MorningBatchItem,
   ProductCategory,
   StoreConfig,
+  WHOLESALE_UNITS,
   WholesaleProduct,
+  WholesaleUnit,
 } from '../types/tawrida';
 import { calculateVatBreakdown } from './zatca';
 
@@ -976,6 +978,269 @@ export function exportTawridaCatalogCsv(products: WholesaleProduct[]): string {
   ]);
 
   return '\uFEFF' + [headers.join(','), ...rows.map((r) => r.map(escape).join(','))].join('\r\n');
+}
+
+const DEFAULT_CSV_IMAGE_BY_CATEGORY: Record<string, string> = {
+  disposables: '/images/catalog/takeaway-packaging.jpg',
+  cleaning: '/images/catalog/cleaning-supplies.jpg',
+  produce: '/images/catalog/fresh-vegetables.jpg',
+};
+
+/**
+ * Normalizes Google Drive share/view image URLs into direct thumbnail URLs that
+ * load reliably inside <img> elements on Safari/Chrome/iOS.
+ */
+export function normalizeProductImageUrl(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/')) return trimmed;
+
+  const driveUcMatch = trimmed.match(/drive\.google\.com\/uc\?[^#]*[?&]id=([a-zA-Z0-9_-]+)/i);
+  if (driveUcMatch?.[1]) {
+    return `https://lh3.googleusercontent.com/d/${driveUcMatch[1]}=w800`;
+  }
+  const driveFileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  if (driveFileMatch?.[1]) {
+    return `https://lh3.googleusercontent.com/d/${driveFileMatch[1]}=w800`;
+  }
+  const driveOpenMatch = trimmed.match(/drive\.google\.com\/open\?[^#]*[?&]id=([a-zA-Z0-9_-]+)/i);
+  if (driveOpenMatch?.[1]) {
+    return `https://lh3.googleusercontent.com/d/${driveOpenMatch[1]}=w800`;
+  }
+
+  return trimmed;
+}
+
+export function parseCsvRow(line: string, delimiter = ','): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function detectCsvDelimiter(headerLine: string): string {
+  const commaCount = (headerLine.match(/,/g) || []).length;
+  const semiCount = (headerLine.match(/;/g) || []).length;
+  const tabCount = (headerLine.match(/\t/g) || []).length;
+  if (semiCount > commaCount && semiCount >= tabCount) return ';';
+  if (tabCount > commaCount && tabCount > semiCount) return '\t';
+  return ',';
+}
+
+export function inferUnitFromCsvValue(rawUnit?: string): {
+  unit: WholesaleUnit;
+  packSpecsAr: string;
+  packSpecsEn: string;
+} {
+  const cleaned = (rawUnit || '').trim();
+  const lower = cleaned.toLowerCase();
+
+  // Extract optional bilingual labels like "Foam Crate (فلين)"
+  const parenMatch = cleaned.match(/^(.+?)\s*\((.+?)\)\s*$/);
+  const extractedEn = parenMatch ? parenMatch[1].trim() : '';
+  const extractedAr = parenMatch ? parenMatch[2].trim() : '';
+
+  let unit: WholesaleUnit = 'carton';
+  if (lower in WHOLESALE_UNITS) {
+    unit = lower as WholesaleUnit;
+  } else if (/carton|كرتون/.test(lower)) {
+    unit = 'carton';
+  } else if (/crate|فلين|صندوق/.test(lower)) {
+    unit = 'crate';
+  } else if (/\bkg\b|kilo|weight|كيلو|وزن|كجم/.test(lower)) {
+    unit = 'kg';
+  } else if (/sack|bag|كيس|شوال/.test(lower)) {
+    unit = 'sack';
+  } else if (/pack|piece|box|punnet|plate|tray|علبة|علبه|صحن|حبة|حبه|عبوة|عبوه|شدة|شده|ربطة|ربطه/.test(lower)) {
+    unit = 'pack';
+  }
+
+  return {
+    unit,
+    packSpecsAr: extractedAr || WHOLESALE_UNITS[unit].ar,
+    packSpecsEn: extractedEn || WHOLESALE_UNITS[unit].en,
+  };
+}
+
+export function inferCategoryFromProductName(
+  nameAr: string,
+  nameEn: string,
+  fallbackCategory = 'disposables'
+): string {
+  const text = normalizeArabicText(`${nameAr} ${nameEn}`);
+  if (
+    /(طماطم|خيار|بصل|خس|بطاطس|برتقال|ليمون|موز|جزر|ثوم|فلفل|زنجبيل|قرع|ملفوف|جرجير|كزبر|رمان|تفاح|عنب|نعناع|بقدونس|كوس|باذنجان|فراول|مانجو|خضار|فواك|tomato|cucumber|onion|lettuce|potato|orange|lemon|banana|carrot|garlic|pepper|ginger|produce)/.test(
+      text
+    )
+  ) {
+    return 'produce';
+  }
+  if (
+    /(كلور|صابون|مطهر|منظف|معقم|ممسح|مكنس|ديتول|فيري|شحوم|دهون|bleach|soap|detergent|cleaner|sanitizer)/.test(
+      text
+    )
+  ) {
+    return 'cleaning';
+  }
+  return fallbackCategory || 'disposables';
+}
+
+/**
+ * Parses both Tawrida template CSVs and third-party POS/restaurant CSV sheets
+ * (e.g., ID,Product_Name,Price,Unit_ID,Unit,Quantity,Image_URL).
+ */
+export function parseTawridaCatalogCsv(
+  csvText: string,
+  options?: { defaultCategory?: string; nowIso?: string }
+): WholesaleProduct[] {
+  const lines = csvText
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+
+  const delimiter = detectCsvDelimiter(lines[0]);
+  const normalizeHeader = (h: string) =>
+    h
+      .replace(/^\uFEFF/, '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s\-]+/g, '_');
+
+  const headers = parseCsvRow(lines[0], delimiter).map(normalizeHeader);
+  const col = (...aliases: string[]): number => {
+    for (const alias of aliases) {
+      const idx = headers.indexOf(normalizeHeader(alias));
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  };
+
+  const skuIdx = col('sku', 'id', 'item_id', 'product_id', 'code', 'barcode', 'item_code', 'الرمز');
+  const nameArIdx = col(
+    'name_ar',
+    'product_name',
+    'product_name_ar',
+    'name',
+    'title',
+    'item_name',
+    'product',
+    'الاسم',
+    'اسم_الصنف',
+    'اسم_المنتج',
+    'الصنف'
+  );
+  const nameEnIdx = col('name_en', 'product_name_en', 'english_name', 'title_en');
+  const catIdx = col('category', 'category_id', 'cat', 'section', 'department', 'القسم', 'التصنيف');
+  const unitIdx = col('unit', 'uom', 'unit_name', 'packaging', 'الوحدة');
+  const packArIdx = col('pack_specs_ar', 'pack_specs', 'specs_ar', 'specs', 'description', 'التعبئة');
+  const packEnIdx = col('pack_specs_en', 'specs_en');
+  const priceIdx = col('price', 'unit_price', 'selling_price', 'wholesale_price', 'السعر');
+  const saleIdx = col('sale_price', 'discount_price', 'offer_price', 'سعر_العرض');
+  const costIdx = col('cost_price', 'cost', 'purchase_price', 'التكلفة');
+  const tiersIdx = col('bulk_tiers', 'tiers', 'volume_pricing');
+  const moqIdx = col('moq', 'min_qty', 'min_order', 'الحد_الأدنى');
+  const stockIdx = col('stock', 'stock_quantity', 'quantity', 'qty', 'inventory', 'الكمية', 'المخزون');
+  const activeIdx = col('active', 'enabled', 'status', 'نشط');
+  const imageIdx = col('image_url', 'image', 'photo', 'photo_url', 'img', 'picture', 'الصورة', 'رابط_الصورة');
+
+  const nowIso = options?.nowIso || new Date().toISOString();
+  const defaultCategory =
+    options?.defaultCategory && options.defaultCategory !== 'all'
+      ? options.defaultCategory
+      : 'disposables';
+  const parsed: WholesaleProduct[] = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const cells = parseCsvRow(lines[i], delimiter);
+    const getCell = (idx: number) => (idx >= 0 ? (cells[idx] ?? '').trim() : '');
+
+    const nameAr = getCell(nameArIdx);
+    const nameEn = getCell(nameEnIdx) || nameAr;
+    if (!nameAr) continue;
+
+    const sku = getCell(skuIdx) || `TW-SKU-${Date.now()}-${i}`;
+    const rawCat = getCell(catIdx);
+    const cat = rawCat
+      ? /^[a-zA-Z0-9_\-]+$/.test(rawCat)
+        ? rawCat
+        : slugifyCategoryId(rawCat)
+      : inferCategoryFromProductName(nameAr, nameEn, defaultCategory);
+
+    const inferredUnit = inferUnitFromCsvValue(getCell(unitIdx));
+    const unit = inferredUnit.unit;
+
+    const rawPriceStr = normalizeArabicDigits(getCell(priceIdx));
+    const rawPriceNum = rawPriceStr === '' ? NaN : Number(rawPriceStr);
+    const price = Number.isFinite(rawPriceNum) && rawPriceNum >= 0 ? rawPriceNum : 10;
+
+    const rawSaleStr = normalizeArabicDigits(getCell(saleIdx));
+    const rawSale = rawSaleStr === '' ? NaN : Number(rawSaleStr);
+    const salePrice = Number.isFinite(rawSale) && rawSale > 0 && rawSale < price ? rawSale : undefined;
+
+    const rawCostStr = normalizeArabicDigits(getCell(costIdx));
+    const rawCost = rawCostStr === '' ? NaN : Number(rawCostStr);
+    const costPrice = Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : undefined;
+
+    const bulkTiers = parseBulkTiersString(getCell(tiersIdx));
+
+    const rawStockStr = normalizeArabicDigits(getCell(stockIdx));
+    const rawStockNum = rawStockStr === '' ? NaN : Number(rawStockStr);
+    const stockQuantity = Number.isFinite(rawStockNum) ? Math.max(0, Math.floor(rawStockNum)) : 50;
+
+    const rawMoqStr = normalizeArabicDigits(getCell(moqIdx));
+    const moq = Math.max(1, Math.floor(Number(rawMoqStr) || 1));
+
+    const safeId = `prod_${sku.toLowerCase().replace(/[^a-z0-9_-]/g, '') || `${Date.now()}_${i}`}`;
+    const activeVal = getCell(activeIdx).toLowerCase();
+    const active = activeVal !== 'no' && activeVal !== 'false' && activeVal !== '0';
+
+    const rawImage = normalizeProductImageUrl(getCell(imageIdx));
+    const imageUrl =
+      rawImage || DEFAULT_CSV_IMAGE_BY_CATEGORY[cat] || '/images/catalog/takeaway-packaging.jpg';
+
+    parsed.push({
+      id: safeId,
+      sku,
+      nameAr,
+      nameEn,
+      category: cat,
+      unit,
+      unitLabelAr: WHOLESALE_UNITS[unit].ar,
+      unitLabelEn: WHOLESALE_UNITS[unit].en,
+      packSpecsAr: getCell(packArIdx) || inferredUnit.packSpecsAr,
+      packSpecsEn: getCell(packEnIdx) || inferredUnit.packSpecsEn,
+      price,
+      ...(salePrice ? { salePrice } : {}),
+      ...(costPrice !== undefined ? { costPrice } : {}),
+      ...(bulkTiers.length > 0 ? { bulkTiers } : {}),
+      moq,
+      stockQuantity,
+      inStock: stockQuantity > 0,
+      active,
+      imageUrl,
+      updatedAt: nowIso,
+    });
+  }
+
+  return parsed;
 }
 
 /**
