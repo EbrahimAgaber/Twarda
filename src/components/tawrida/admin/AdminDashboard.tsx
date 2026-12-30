@@ -168,10 +168,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleBulkImport = async (imported: WholesaleProduct[]) => {
+  const handleBulkImport = async (
+    imported: WholesaleProduct[],
+    mode: 'merge' | 'replace' = 'merge'
+  ) => {
     setErrorMsg('');
     try {
-      const nextProducts = await TawridaStoreManager.bulkImportProducts(imported, products);
+      const nextProducts = await TawridaStoreManager.bulkImportProducts(
+        imported,
+        products,
+        mode
+      );
       setProducts(nextProducts);
       onPublicDataChanged(config, nextProducts);
     } catch (err) {

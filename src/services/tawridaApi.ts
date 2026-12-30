@@ -258,17 +258,20 @@ export async function upsertAdminProduct(
 }
 
 export async function bulkImportAdminProducts(
-  products: WholesaleProduct[]
+  products: WholesaleProduct[],
+  mode: 'merge' | 'replace' = 'merge'
 ): Promise<{
   success: boolean;
+  mode?: 'merge' | 'replace';
   importedCount: number;
+  removedCount?: number;
   savedProducts?: WholesaleProduct[];
   products: WholesaleProduct[];
 }> {
   const res = await fetch('/api/tawrida/admin/products/bulk', {
     method: 'POST',
     headers: adminHeaders(),
-    body: JSON.stringify({ products }),
+    body: JSON.stringify({ products, mode }),
   });
   return parseJson(res);
 }

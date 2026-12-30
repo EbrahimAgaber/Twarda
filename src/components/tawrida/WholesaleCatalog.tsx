@@ -41,7 +41,19 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
 
   const deferredQuery = useDeferredValue(searchQuery);
 
-  const categories = useMemo(() => getAllCategories(config), [config]);
+  const categories = useMemo(() => {
+    const known = getAllCategories(config);
+    const knownIds = new Set(known.map((c) => c.id));
+    const extras: Array<{ id: string; ar: string; en: string }> = [];
+    for (const p of products) {
+      if (p.active && p.category && !knownIds.has(p.category)) {
+        knownIds.add(p.category);
+        extras.push({ id: p.category, ar: p.category, en: p.category });
+      }
+    }
+    return [...known, ...extras];
+  }, [config, products]);
+
   const indexedProducts = useMemo(() => indexWholesaleProducts(products), [products]);
 
   const categoryCounts = useMemo(() => {
@@ -56,35 +68,41 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
     return counts;
   }, [products, categories]);
 
+  const visibleCategoryIds = useMemo(() => {
+    const nonEmpty = categories.filter((c) => (categoryCounts[c.id] || 0) > 0).map((c) => c.id);
+    return nonEmpty.length > 0 ? nonEmpty : categories.map((c) => c.id);
+  }, [categories, categoryCounts]);
+
   const filteredProducts = useMemo(() => {
-    const matches = filterIndexedProducts(indexedProducts, deferredQuery, selectedCategory);
-    if (selectedCategory !== 'all' || deferredQuery.trim() !== '') {
-      return matches;
-    }
-    // Round-robin interleave across categories so row 1 showcases variety
-    const buckets = new Map<string, typeof matches>();
-    for (const item of matches) {
-      const list = buckets.get(item.category) || [];
-      list.push(item);
-      buckets.set(item.category, list);
-    }
-    const order = Array.from(buckets.keys());
-    const interleaved: typeof matches = [];
-    let added = true;
-    let idx = 0;
-    while (added) {
-      added = false;
-      for (const cat of order) {
-        const list = buckets.get(cat) || [];
-        if (idx < list.length) {
-          interleaved.push(list[idx]);
-          added = true;
-        }
-      }
-      idx++;
-    }
-    return interleaved;
+    return filterIndexedProducts(indexedProducts, deferredQuery, selectedCategory);
   }, [indexedProducts, deferredQuery, selectedCategory]);
+
+  // Smart category groups when browsing "All Items" with no search query
+  const categoryGroups = useMemo(() => {
+    if (selectedCategory !== 'all' || deferredQuery.trim() !== '') return [];
+    const byCat = new Map<string, typeof filteredProducts>();
+    for (const item of filteredProducts) {
+      const list = byCat.get(item.category) || [];
+      list.push(item);
+      byCat.set(item.category, list);
+    }
+    const orderedIds = [
+      ...categories.map((c) => c.id).filter((id) => byCat.has(id)),
+      ...Array.from(byCat.keys()).filter((id) => !categories.some((c) => c.id === id)),
+    ];
+    return orderedIds.map((catId) => ({
+      catId,
+      label: getCategoryLabel(catId, config, lang),
+      items: byCat.get(catId) || [],
+    }));
+  }, [filteredProducts, selectedCategory, deferredQuery, categories, config, lang]);
+
+  const showGroupedByCategory =
+    selectedCategory === 'all' &&
+    deferredQuery.trim() === '' &&
+    categoryGroups.length > 1;
+
+  const GROUP_PREVIEW_LIMIT = 12;
 
   useEffect(() => {
     setCurrentPage(1);
@@ -133,7 +151,7 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
 
         {/* Functional Category Filter Tabs */}
         <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5">
-          {(['all', ...categories.map((c) => c.id)] as Array<string>).map((cat) => {
+          {(['all', ...visibleCategoryIds] as Array<string>).map((cat) => {
             const active = selectedCategory === cat;
             const label =
               cat === 'all'
@@ -176,15 +194,19 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
             ? lang === 'ar'
               ? 'الكتالوج فارغ حالياً (0 أصناف)'
               : 'Catalog is currently empty (0 items)'
-            : paginated.totalItems === 0
+            : showGroupedByCategory
               ? lang === 'ar'
-                ? 'لا توجد أصناف مطابقة للبحث'
-                : 'No matching wholesale items'
-              : lang === 'ar'
-                ? `عرض ${paginated.startIndex + 1}–${paginated.endIndex} من أصل ${paginated.totalItems} صنف جملة`
-                : `Showing ${paginated.startIndex + 1}–${paginated.endIndex} of ${paginated.totalItems} wholesale items`}
+                ? `${categoryGroups.length} أقسام · إجمالي ${filteredProducts.length} صنف جملة`
+                : `${categoryGroups.length} categories · ${filteredProducts.length} wholesale items`
+              : paginated.totalItems === 0
+                ? lang === 'ar'
+                  ? 'لا توجد أصناف مطابقة للبحث'
+                  : 'No matching wholesale items'
+                : lang === 'ar'
+                  ? `عرض ${paginated.startIndex + 1}–${paginated.endIndex} من أصل ${paginated.totalItems} صنف جملة`
+                  : `Showing ${paginated.startIndex + 1}–${paginated.endIndex} of ${paginated.totalItems} wholesale items`}
         </p>
-        {paginated.totalPages > 1 && (
+        {!showGroupedByCategory && paginated.totalPages > 1 && (
           <span className="text-xs font-bold text-[#0F2942] tabular-nums">
             {lang === 'ar'
               ? `صفحة ${paginated.currentPage} من ${paginated.totalPages}`
@@ -193,7 +215,7 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
         )}
       </div>
 
-      {/* Strictly Paginated Product Grid (max 36 DOM cards per page) */}
+      {/* Product Display: Smart Category Groups (when All Items) or Paginated Grid */}
       {categoryCounts.all === 0 ? (
         <div
           className="bg-white border border-slate-200 rounded-2xl p-8 sm:p-12 text-center space-y-4"
@@ -229,6 +251,92 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
               </button>
             </div>
           )}
+        </div>
+      ) : showGroupedByCategory ? (
+        <div className="space-y-6" data-testid="catalog-grouped-sections">
+          {categoryGroups.map((group) => {
+            const visibleItems = group.items.slice(0, GROUP_PREVIEW_LIMIT);
+            const hasMore = group.items.length > GROUP_PREVIEW_LIMIT;
+            return (
+              <div
+                key={group.catId}
+                className="space-y-3"
+                data-testid={`catalog-group-${group.catId}`}
+              >
+                {/* Category Group Header */}
+                <div className="flex items-center justify-between gap-2 px-1 pb-1 border-b border-slate-200">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h2 className="text-base sm:text-lg font-extrabold text-[#0F2942] truncate">
+                      {group.label}
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-full bg-[#0F2942]/8 text-[#0F2942] text-xs font-extrabold tabular-nums shrink-0">
+                      {group.items.length}
+                    </span>
+                  </div>
+                  {hasMore && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCategory(group.catId);
+                        window.scrollTo({ top: 140, behavior: 'smooth' });
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-extrabold text-[#059669] hover:text-[#047857] cursor-pointer shrink-0"
+                    >
+                      <span>
+                        {lang === 'ar'
+                          ? `عرض الكل (${group.items.length})`
+                          : `View All (${group.items.length})`}
+                      </span>
+                      {lang === 'ar' ? (
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {/* Group Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                  {visibleItems.map((product) => (
+                    <WholesaleProductCard
+                      key={product.id}
+                      product={product}
+                      categoryLabel={group.label}
+                      qtyInCart={cartMap[product.id] || 0}
+                      lang={lang}
+                      onAdd={onAdd}
+                      onChangeQty={onChangeQty}
+                    />
+                  ))}
+                </div>
+
+                {hasMore && (
+                  <div className="pt-1 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCategory(group.catId);
+                        window.scrollTo({ top: 140, behavior: 'smooth' });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-white border border-slate-300 hover:border-[#059669] hover:text-[#059669] text-xs sm:text-sm font-bold text-[#0F2942] transition-colors cursor-pointer min-h-[42px]"
+                    >
+                      <span>
+                        {lang === 'ar'
+                          ? `عرض كل أصناف ${group.label} (${group.items.length})`
+                          : `Browse all ${group.label} (${group.items.length})`}
+                      </span>
+                      {lang === 'ar' ? (
+                        <ChevronLeft className="w-4 h-4" />
+                      ) : (
+                        <ChevronRight className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       ) : paginated.pageItems.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
@@ -266,8 +374,8 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
         </div>
       )}
 
-      {/* Explicit Pagination Controls */}
-      {paginated.totalPages > 1 && (
+      {/* Explicit Pagination Controls (shown when viewing a single category or search results) */}
+      {!showGroupedByCategory && paginated.totalPages > 1 && (
         <nav
           className="flex items-center justify-center gap-2 pt-3"
           aria-label={lang === 'ar' ? 'التنقل بين صفحات الكتالوج' : 'Catalog pagination'}

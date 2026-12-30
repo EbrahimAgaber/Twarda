@@ -1086,14 +1086,14 @@ export function inferCategoryFromProductName(
 ): string {
   const text = normalizeArabicText(`${nameAr} ${nameEn}`);
   if (
-    /(طماطم|خيار|بصل|خس|بطاطس|برتقال|ليمون|موز|جزر|ثوم|فلفل|زنجبيل|قرع|ملفوف|جرجير|كزبر|رمان|تفاح|عنب|نعناع|بقدونس|كوس|باذنجان|فراول|مانجو|خضار|فواك|tomato|cucumber|onion|lettuce|potato|orange|lemon|banana|carrot|garlic|pepper|ginger|produce)/.test(
+    /(طماطم|خيار|بصل|خس|بطاط|برتقال|ليمون|موز|جزر|ثوم|فلفل|زنجبيل|قرع|ملفوف|جرجير|كزبر|رمان|تفاح|عنب|نعناع|بقدونس|كوس|باذنجان|فراول|مانجو|خضار|فواك|بامي|ملوخي|شبت|سبانخ|فجل|لفت|شمندر|يوسفي|افندي|كيوي|اناناس|بطيخ|شمام|خوخ|مشمش|كمثر|جواف|توت|تمر|ذر|فاصولي|بازل|بروكلي|زهر|قرنبيط|كرفس|كرات|فطر|مشروم|افوكاد|ورقي|tomato|cucumber|onion|lettuce|potato|orange|lemon|banana|carrot|garlic|pepper|ginger|produce|fruit|veg|herb|mint|parsley|apple|grape|mango|avocado|mushroom)/.test(
       text
     )
   ) {
     return 'produce';
   }
   if (
-    /(كلور|صابون|مطهر|منظف|معقم|ممسح|مكنس|ديتول|فيري|شحوم|دهون|bleach|soap|detergent|cleaner|sanitizer)/.test(
+    /(كلور|صابون|مطهر|منظف|معقم|ممسح|مكنس|ديتول|فيري|شحوم|دهون|ملمع|غسيل|اسفنج|قفاز|bleach|soap|detergent|cleaner|sanitizer|mop|broom|hygiene)/.test(
       text
     )
   ) {

@@ -63,7 +63,7 @@ interface AdminCatalogTabProps {
   config: StoreConfig;
   lang: Lang;
   onSaveProduct: (product: WholesaleProduct) => Promise<void>;
-  onBulkImport: (products: WholesaleProduct[]) => Promise<void>;
+  onBulkImport: (products: WholesaleProduct[], mode?: 'merge' | 'replace') => Promise<void>;
   onDeleteProduct: (productId: string) => Promise<void>;
   onBulkDeleteProducts?: (productIds: string[]) => Promise<void>;
   onSaveConfig: (nextConfig: StoreConfig) => Promise<void>;
@@ -114,6 +114,11 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
   const [uploadError, setUploadError] = useState('');
   const [importingCsv, setImportingCsv] = useState(false);
   const [csvError, setCsvError] = useState('');
+  const [pendingCsvImport, setPendingCsvImport] = useState<{
+    fileName: string;
+    items: WholesaleProduct[];
+  } | null>(null);
+  const [csvImportMode, setCsvImportMode] = useState<'merge' | 'replace'>('merge');
   const [actionError, setActionError] = useState('');
   const [feedback, setFeedback] = useState('');
 
@@ -592,7 +597,6 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     setCsvError('');
-    setImportingCsv(true);
     try {
       const text = await file.text();
       const parsed = parseTawridaCatalogCsv(text, {
@@ -608,12 +612,39 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
         return;
       }
 
-      await onBulkImport(parsed);
+      setCsvImportMode('merge');
+      setPendingCsvImport({ fileName: file.name, items: parsed });
+    } catch (err) {
+      setCsvError(
+        err instanceof Error
+          ? err.message
+          : lang === 'ar'
+            ? 'حدث خطأ أثناء قراءة ملف CSV. يرجى المحاولة مجدداً.'
+            : 'Failed to read CSV file. Please try again.'
+      );
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleConfirmCsvImport = async () => {
+    if (!pendingCsvImport) return;
+    setCsvError('');
+    setImportingCsv(true);
+    try {
+      const { items } = pendingCsvImport;
+      await onBulkImport(items, csvImportMode);
+      setPendingCsvImport(null);
+      setSelectedIds(new Set());
       setPage(1);
       flashMessage(
-        lang === 'ar'
-          ? `تم استيراد ${parsed.length} صنف وحفظها بنجاح`
-          : `Imported & synced ${parsed.length} items`
+        csvImportMode === 'replace'
+          ? lang === 'ar'
+            ? `تم استبدال الكتالوج بالكامل بـ ${items.length} صنف جديد`
+            : `Replaced catalog with ${items.length} items`
+          : lang === 'ar'
+            ? `تم دمج ${items.length} صنف مع الكتالوج وحفظها بنجاح`
+            : `Merged & synced ${items.length} items`
       );
     } catch (err) {
       setCsvError(
@@ -625,7 +656,6 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
       );
     } finally {
       setImportingCsv(false);
-      e.target.value = '';
     }
   };
 
@@ -2267,6 +2297,212 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
           </form>
         </div>
       )}
+
+      {/* CSV Import Review Modal (Merge vs Replace + Smart Category Preview) */}
+      {pendingCsvImport && (() => {
+        const catBreakdown = Array.from(
+          pendingCsvImport.items
+            .reduce((map, item) => {
+              map.set(item.category, (map.get(item.category) || 0) + 1);
+              return map;
+            }, new Map<string, number>())
+            .entries()
+        ).sort((a, b) => b[1] - a[1]);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            onClick={() => !importingCsv && setPendingCsvImport(null)}
+            data-testid="csv-import-review-modal"
+          >
+            <div
+              className="bg-white rounded-2xl w-full max-w-lg border border-slate-200 shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 bg-[#0F2942] text-white flex items-center justify-between gap-2 shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-base font-extrabold truncate">
+                    {lang === 'ar' ? 'تأكيد استيراد ملف CSV' : 'Confirm CSV Catalog Import'}
+                  </h3>
+                  <p className="text-xs text-white/75 truncate" dir="ltr">
+                    {pendingCsvImport.fileName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={importingCsv}
+                  onClick={() => setPendingCsvImport(null)}
+                  className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 cursor-pointer disabled:opacity-40"
+                  aria-label="Close"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="overflow-y-auto p-5 space-y-4">
+                {/* Summary & Smart Category Breakdown */}
+                <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs sm:text-sm">
+                    <span className="font-bold text-slate-600">
+                      {lang === 'ar' ? 'الأصناف المقروءة من الملف:' : 'Items detected in file:'}
+                    </span>
+                    <span className="font-extrabold text-[#0F2942] tabular-nums">
+                      {pendingCsvImport.items.length}{' '}
+                      {lang === 'ar' ? 'صنف' : 'items'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {catBreakdown.map(([catId, count]) => (
+                      <span
+                        key={catId}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-[#0F2942]"
+                      >
+                        <span>{getCategoryLabel(catId, config, lang)}</span>
+                        <span className="text-[#059669] tabular-nums">({count})</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Merge vs Replace Mode Selector */}
+                <div className="space-y-2.5">
+                  <p className="text-xs font-extrabold text-[#0F2942]">
+                    {lang === 'ar'
+                      ? 'كيف تريد استيراد هذا الملف؟'
+                      : 'How should this file be imported?'}
+                  </p>
+
+                  <label
+                    className={`block p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                      csvImportMode === 'merge'
+                        ? 'border-[#059669] bg-emerald-50/50'
+                        : 'border-slate-200 hover:border-slate-300'
+                    }`}
+                    data-testid="csv-mode-merge"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="radio"
+                        name="csvImportMode"
+                        value="merge"
+                        checked={csvImportMode === 'merge'}
+                        onChange={() => setCsvImportMode('merge')}
+                        className="mt-1 accent-[#059669]"
+                      />
+                      <div className="space-y-0.5">
+                        <span className="block text-sm font-extrabold text-[#0F2942]">
+                          {lang === 'ar'
+                            ? 'الاحتفاظ بالأصناف القديمة ودمج الملف (آمن)'
+                            : 'Keep old items & merge this file (Safe)'}
+                        </span>
+                        <span className="block text-xs text-slate-600">
+                          {lang === 'ar'
+                            ? `يُبقي على أصنافك الحالية (${products.length} صنف)، يحدّث الأصناف المتطابقة، ويضيف الأصناف الجديدة فقط.`
+                            : `Keeps your current ${products.length} items, updates matching SKUs, and adds new items.`}
+                        </span>
+                      </div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`block p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                      csvImportMode === 'replace'
+                        ? 'border-rose-500 bg-rose-50/60'
+                        : 'border-slate-200 hover:border-slate-300'
+                    }`}
+                    data-testid="csv-mode-replace"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="radio"
+                        name="csvImportMode"
+                        value="replace"
+                        checked={csvImportMode === 'replace'}
+                        onChange={() => setCsvImportMode('replace')}
+                        className="mt-1 accent-rose-600"
+                      />
+                      <div className="space-y-0.5">
+                        <span className="block text-sm font-extrabold text-rose-800">
+                          {lang === 'ar'
+                            ? 'استبدال جميع الأصناف القديمة بهذا الملف'
+                            : 'Replace all old items with this file'}
+                        </span>
+                        <span className="block text-xs text-rose-700/90">
+                          {lang === 'ar'
+                            ? `سيتم حذف جميع الأصناف القديمة (${products.length} صنف) من المتجر نهائياً وعرض أصناف هذا الملف فقط.`
+                            : `Permanently deletes all ${products.length} existing items and replaces the catalog with this file only.`}
+                        </span>
+                      </div>
+                    </div>
+                  </label>
+                </div>
+
+                {/* Sample Preview */}
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-bold text-slate-500">
+                    {lang === 'ar' ? 'معاينة أول 5 أصناف:' : 'Preview (first 5 items):'}
+                  </span>
+                  <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden text-xs">
+                    {pendingCsvImport.items.slice(0, 5).map((item) => (
+                      <div
+                        key={item.id}
+                        className="px-3 py-2 flex items-center justify-between gap-2 bg-white"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-[#0F172A] truncate">{item.nameAr}</p>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {getCategoryLabel(item.category, config, lang)} · {item.packSpecsAr}
+                          </p>
+                        </div>
+                        <span className="font-extrabold text-[#059669] tabular-nums shrink-0">
+                          {formatSAR(item.price, lang)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={importingCsv}
+                  onClick={() => setPendingCsvImport(null)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs sm:text-sm font-bold text-slate-700 cursor-pointer disabled:opacity-50"
+                >
+                  {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={importingCsv}
+                  onClick={handleConfirmCsvImport}
+                  className={`inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-white text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50 min-h-[42px] ${
+                    csvImportMode === 'replace'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-[#059669] hover:bg-[#047857]'
+                  }`}
+                  data-testid="csv-confirm-import-btn"
+                >
+                  {importingCsv && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>
+                    {importingCsv
+                      ? lang === 'ar'
+                        ? 'جاري الاستيراد...'
+                        : 'Importing...'
+                      : csvImportMode === 'replace'
+                        ? lang === 'ar'
+                          ? `استبدال الكتالوج (${pendingCsvImport.items.length})`
+                          : `Replace Catalog (${pendingCsvImport.items.length})`
+                        : lang === 'ar'
+                          ? `دمج واستيراد (${pendingCsvImport.items.length})`
+                          : `Merge & Import (${pendingCsvImport.items.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Floating Feedback Toast (visible even when scrolled down on mobile) */}
       {feedback && (

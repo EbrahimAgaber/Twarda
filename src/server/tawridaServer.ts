@@ -1030,13 +1030,15 @@ export async function handleTawridaApiRequest(
       }
     }
 
-    // POST /api/tawrida/admin/products/bulk (Bulk CSV import merge)
+    // POST /api/tawrida/admin/products/bulk (Bulk CSV import: merge or replace)
     if (pathname === '/api/tawrida/admin/products/bulk' && method === 'POST') {
       try {
         const body = JSON.parse((await readBody(req)) || '{}') as {
           products?: WholesaleProduct[];
+          mode?: 'merge' | 'replace';
         };
         const incoming = Array.isArray(body.products) ? body.products : [];
+        const mode: 'merge' | 'replace' = body.mode === 'replace' ? 'replace' : 'merge';
         if (incoming.length === 0) {
           sendJson(res, 400, { success: false, error: 'لا توجد أصناف صالحة للاستيراد.' });
           return true;
@@ -1050,6 +1052,7 @@ export async function handleTawridaApiRequest(
             .map((p) => [p.sku.trim().toLowerCase(), p])
         );
         const savedBatch: WholesaleProduct[] = [];
+        const savedById = new Map<string, WholesaleProduct>();
         let importedCount = 0;
 
         for (const item of incoming.slice(0, 300)) {
@@ -1063,8 +1066,10 @@ export async function handleTawridaApiRequest(
             item.id && /^[a-zA-Z0-9_\-]{1,128}$/.test(item.id.trim()) ? item.id.trim() : '';
           const normSku = (item.sku || '').trim().toLowerCase();
           const existing =
-            (cleanItemId ? byId.get(cleanItemId) : undefined) ||
-            (normSku ? bySku.get(normSku) : undefined);
+            mode === 'merge'
+              ? (cleanItemId ? byId.get(cleanItemId) : undefined) ||
+                (normSku ? bySku.get(normSku) : undefined)
+              : undefined;
           const stockQuantity = Math.max(0, Number(item.stockQuantity) || 0);
           const costPrice =
             typeof item.costPrice === 'number' && Number.isFinite(item.costPrice) && item.costPrice >= 0
@@ -1105,17 +1110,37 @@ export async function handleTawridaApiRequest(
           };
           byId.set(merged.id, merged);
           bySku.set(merged.sku.toLowerCase(), merged);
+          savedById.set(merged.id, merged);
           savedBatch.push(merged);
           importedCount++;
         }
 
+        if (savedBatch.length === 0) {
+          sendJson(res, 400, { success: false, error: 'لا توجد أصناف صالحة للاستيراد.' });
+          return true;
+        }
+
+        const removedIds =
+          mode === 'replace'
+            ? db.products.filter((p) => !savedById.has(p.id)).map((p) => p.id)
+            : [];
+
         await bulkSaveProductsToCloud(savedBatch);
-        db.products = Array.from(byId.values());
+        if (removedIds.length > 0) {
+          await bulkDeleteProductsFromCloud(removedIds);
+        }
+
+        db.products =
+          mode === 'replace'
+            ? Array.from(savedById.values())
+            : Array.from(byId.values());
         lastCloudSyncAt = Date.now();
         await persistDb(db);
         sendJson(res, 200, {
           success: true,
+          mode,
           importedCount,
+          removedCount: removedIds.length,
           savedProducts: savedBatch,
           products: db.products,
         });

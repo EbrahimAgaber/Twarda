@@ -374,16 +374,18 @@ export class TawridaStoreManager {
 
   static async bulkImportProducts(
     imported: WholesaleProduct[],
-    currentProducts: WholesaleProduct[]
+    currentProducts: WholesaleProduct[],
+    mode: 'merge' | 'replace' = 'merge'
   ): Promise<WholesaleProduct[]> {
     if (imported.length === 0) return currentProducts;
 
-    let updatedList = [...currentProducts];
-    const map = new Map(updatedList.map((p) => [p.id, p]));
+    const map = new Map(
+      (mode === 'replace' ? [] : currentProducts).map((p) => [p.id, p])
+    );
     for (const item of imported) {
       map.set(item.id, item);
     }
-    updatedList = Array.from(map.values());
+    let updatedList = Array.from(map.values());
 
     let serverSaved = false;
     let serverError: unknown = null;
@@ -392,7 +394,11 @@ export class TawridaStoreManager {
     try {
       const CHUNK_SIZE = 250;
       for (let i = 0; i < imported.length; i += CHUNK_SIZE) {
-        const res = await bulkImportAdminProducts(imported.slice(i, i + CHUNK_SIZE));
+        const chunkMode: 'merge' | 'replace' = i === 0 ? mode : 'merge';
+        const res = await bulkImportAdminProducts(
+          imported.slice(i, i + CHUNK_SIZE),
+          chunkMode
+        );
         updatedList = res.products;
         if (Array.isArray(res.savedProducts)) {
           canonicalSaved.push(...res.savedProducts);
@@ -409,8 +415,16 @@ export class TawridaStoreManager {
       // Always sync the canonical server-saved products (same IDs) when server succeeded
       // so client Firestore never creates duplicate IDs!
       const toSync = serverSaved && canonicalSaved.length > 0 ? canonicalSaved : imported;
+      const keepIds = new Set(toSync.map((p) => p.id));
+      const removedIds =
+        mode === 'replace'
+          ? currentProducts.filter((p) => !keepIds.has(p.id)).map((p) => p.id)
+          : [];
       try {
         await bulkSyncProductsToFirestore(toSync);
+        if (removedIds.length > 0) {
+          await bulkDeleteProductsFromFirestore(removedIds);
+        }
         firestoreSaved = true;
       } catch (err) {
         firestoreError = err;
