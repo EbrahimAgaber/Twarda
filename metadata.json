@@ -1,4 +1,8 @@
 {
   "name": "Remix Quick-commerce-",
-  "description": "Imported from GitHub: EbrahimAgaber/Quick-commerce-"
+  "description": "Imported from GitHub: EbrahimAgaber/Quick-commerce-",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
