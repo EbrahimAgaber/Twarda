@@ -2,7 +2,9 @@ import type {
   B2BOrder,
   CreditAccount,
   OrderStatus,
+  PantryListItem,
   PaymentStatus,
+  RestaurantKitchenList,
   StoreConfig,
   WholesaleProduct,
 } from '../types/tawrida';
@@ -16,6 +18,7 @@ import {
   fetchStorefrontBootstrap,
   recordCreditPayment,
   saveAdminConfig,
+  saveAdminKitchenList,
   updateAdminOrder,
   upsertAdminProduct,
   upsertCreditAccount,
@@ -209,6 +212,7 @@ export class TawridaStoreManager {
     onProducts: (products: WholesaleProduct[]) => void;
     onOrders: (orders: B2BOrder[]) => void;
     onCreditAccounts: (accounts: CreditAccount[]) => void;
+    onKitchenLists?: (lists: Record<string, RestaurantKitchenList>) => void;
     onNewOrderArrived?: (order: B2BOrder) => void;
     onLoaded?: () => void;
     onError?: (message: string) => void;
@@ -238,12 +242,15 @@ export class TawridaStoreManager {
         const products = Array.isArray(state.products) ? state.products : [];
         const orders = Array.isArray(state.orders) ? state.orders : [];
         const creditAccounts = Array.isArray(state.creditAccounts) ? state.creditAccounts : [];
+        const kitchenLists =
+          state.kitchenLists && typeof state.kitchenLists === 'object' ? state.kitchenLists : {};
         this.writeCachedConfig(state.config);
         void this.writeCachedProducts(products);
         callbacks.onConfig(state.config);
         callbacks.onProducts(products);
         handleOrdersSnapshot(orders);
         callbacks.onCreditAccounts(creditAccounts);
+        callbacks.onKitchenLists?.(kitchenLists);
         callbacks.onLoaded?.();
       })
       .catch((err) => {
@@ -685,6 +692,15 @@ export class TawridaStoreManager {
       console.warn('Firestore ledger write notice:', err)
     );
     return res.creditAccounts.length ? res.creditAccounts : currentAccounts;
+  }
+
+  static async saveKitchenList(payload: {
+    contactPhone: string;
+    restaurantName: string;
+    items: PantryListItem[];
+  }): Promise<Record<string, RestaurantKitchenList>> {
+    const res = await saveAdminKitchenList(payload);
+    return res.kitchenLists || {};
   }
 
   static async mirrorOrderToFirestore(order: B2BOrder): Promise<void> {

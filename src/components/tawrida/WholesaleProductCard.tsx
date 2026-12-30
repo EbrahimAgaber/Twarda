@@ -1,5 +1,5 @@
 import React from 'react';
-import { Minus, Plus } from 'lucide-react';
+import { Minus, Plus, Star } from 'lucide-react';
 import {
   type Lang,
   type WholesaleProduct,
@@ -10,34 +10,72 @@ interface WholesaleProductCardProps {
   product: WholesaleProduct;
   categoryLabel?: string;
   qtyInCart: number;
+  isPinned?: boolean;
   lang: Lang;
   onAdd: (productId: string) => void;
   onChangeQty: (productId: string, nextQty: number) => void;
+  onTogglePin?: (productId: string) => void;
 }
 
-const ProductImage: React.FC<{ src: string; alt: string; outOfStock: boolean }> = React.memo(
-  ({ src, alt, outOfStock }) => (
-    <div className="relative aspect-[4/3] w-full bg-slate-100 overflow-hidden rounded-t-xl">
-      <img
-        src={src || '/images/catalog/takeaway-packaging.jpg'}
-        alt={alt}
-        loading="lazy"
-        decoding="async"
-        fetchPriority="low"
-        width={400}
-        height={300}
-        onError={(e) => {
-          const img = e.currentTarget;
-          if (!img.dataset.fallbackApplied) {
-            img.dataset.fallbackApplied = '1';
-            img.src = '/images/catalog/takeaway-packaging.jpg';
-          }
-        }}
-        className={`w-full h-full object-cover ${outOfStock ? 'grayscale opacity-60' : ''}`}
-      />
-    </div>
-  )
-);
+const ProductImage: React.FC<{
+  src: string;
+  alt: string;
+  outOfStock: boolean;
+  isPinned?: boolean;
+  lang: Lang;
+  onTogglePin?: () => void;
+}> = React.memo(({ src, alt, outOfStock, isPinned, lang, onTogglePin }) => (
+  <div className="relative aspect-[4/3] w-full bg-slate-100 overflow-hidden rounded-t-xl">
+    <img
+      src={src || '/images/catalog/takeaway-packaging.jpg'}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      fetchPriority="low"
+      width={400}
+      height={300}
+      onError={(e) => {
+        const img = e.currentTarget;
+        if (!img.dataset.fallbackApplied) {
+          img.dataset.fallbackApplied = '1';
+          img.src = '/images/catalog/takeaway-packaging.jpg';
+        }
+      }}
+      className={`w-full h-full object-cover ${outOfStock ? 'grayscale opacity-60' : ''}`}
+    />
+    {onTogglePin && (
+      <button
+        type="button"
+        onClick={onTogglePin}
+        className={`absolute top-2 end-2 w-8 h-8 rounded-full flex items-center justify-center border shadow-xs transition-colors cursor-pointer ${
+          isPinned
+            ? 'bg-amber-50 border-amber-300 text-amber-500'
+            : 'bg-white/90 border-slate-200 text-slate-400 hover:text-amber-500'
+        }`}
+        title={
+          isPinned
+            ? lang === 'ar'
+              ? 'إزالة من قائمتي السريعة'
+              : 'Remove from My Kitchen Sheet'
+            : lang === 'ar'
+              ? 'حفظ في قائمتي السريعة'
+              : 'Save to My Kitchen Sheet'
+        }
+        aria-label={
+          isPinned
+            ? lang === 'ar'
+              ? 'إزالة من قائمتي السريعة'
+              : 'Remove from My Kitchen Sheet'
+            : lang === 'ar'
+              ? 'حفظ في قائمتي السريعة'
+              : 'Save to My Kitchen Sheet'
+        }
+      >
+        <Star className={`w-4 h-4 ${isPinned ? 'fill-amber-400' : ''}`} />
+      </button>
+    )}
+  </div>
+));
 
 ProductImage.displayName = 'ProductImage';
 
@@ -49,7 +87,7 @@ ProductImage.displayName = 'ProductImage';
  * - Unboxed metadata with middot separators (zero pill clutter)
  */
 export const WholesaleProductCard: React.FC<WholesaleProductCardProps> = React.memo(
-  ({ product, categoryLabel, qtyInCart, lang, onAdd, onChangeQty }) => {
+  ({ product, categoryLabel, qtyInCart, isPinned = false, lang, onAdd, onChangeQty, onTogglePin }) => {
     const outOfStock = !product.inStock || product.stockQuantity <= 0;
     const isLowStock = !outOfStock && product.stockQuantity <= 10;
     const unitLabel = lang === 'ar' ? product.unitLabelAr : product.unitLabelEn;
@@ -96,7 +134,14 @@ export const WholesaleProductCard: React.FC<WholesaleProductCardProps> = React.m
         data-testid={`product-card-${product.sku}`}
       >
         <div>
-          <ProductImage src={product.imageUrl} alt={title} outOfStock={outOfStock} />
+          <ProductImage
+            src={product.imageUrl}
+            alt={title}
+            outOfStock={outOfStock}
+            isPinned={isPinned}
+            lang={lang}
+            onTogglePin={onTogglePin ? () => onTogglePin(product.id) : undefined}
+          />
 
           <div className="p-3 sm:p-3.5 space-y-1.5">
             {/* Unboxed metadata line */}

@@ -8,7 +8,9 @@ import {
   CatalogCategory,
   CreditAccount,
   CreditLedgerEntry,
+  PantryListItem,
   PaymentMethod,
+  RestaurantKitchenList,
   StoreConfig,
   WHOLESALE_UNITS,
   WholesaleProduct,
@@ -24,6 +26,7 @@ import {
   sanitizeBulkTiers,
   slugifyCategoryId,
 } from '../utils/tawridaLogic';
+import { computeRestaurantOrderHistory } from '../utils/kitchenListLogic';
 import {
   bulkDeleteProductsFromCloud,
   bulkSaveProductsToCloud,
@@ -35,6 +38,7 @@ import {
   saveAdminCredentialToCloud,
   saveConfigToCloud,
   saveCreditAccountToCloud,
+  saveKitchenListToCloud,
   saveOrderToCloud,
   saveProductToCloud,
   saveSessionSecretToCloud,
@@ -51,6 +55,7 @@ interface TawridaDatabase {
   products: WholesaleProduct[];
   orders: B2BOrder[];
   creditAccounts: CreditAccount[];
+  kitchenLists: Record<string, RestaurantKitchenList>;
   adminCredential?: ClaimedAdminCredential;
   sessionSecret?: string;
   updatedAt: string;
@@ -113,6 +118,7 @@ function createInitialDb(): TawridaDatabase {
     products: [],
     orders: [],
     creditAccounts: [],
+    kitchenLists: {},
     updatedAt: new Date().toISOString(),
   };
 }
@@ -140,6 +146,7 @@ async function ensureDbLoaded(): Promise<TawridaDatabase> {
               products: loaded.products,
               orders: loaded.orders,
               creditAccounts: loaded.creditAccounts,
+              kitchenLists: loaded.kitchenLists || {},
               adminCredential: loaded.adminCredential,
               updatedAt: new Date().toISOString(),
             };
@@ -205,6 +212,10 @@ function readDb(): TawridaDatabase {
             creditAccounts: Array.isArray(parsed.creditAccounts)
               ? parsed.creditAccounts
               : [],
+            kitchenLists:
+              parsed.kitchenLists && typeof parsed.kitchenLists === 'object'
+                ? parsed.kitchenLists
+                : {},
             adminCredential: parsed.adminCredential,
             sessionSecret: parsed.sessionSecret || sessionSigningSecret,
             updatedAt: parsed.updatedAt || new Date().toISOString(),
@@ -401,6 +412,7 @@ export async function handleTawridaApiRequest(
     method === 'GET' &&
     (pathname === '/api/tawrida/customer-portal' ||
       pathname === '/api/tawrida/last-order' ||
+      pathname === '/api/tawrida/kitchen-list' ||
       pathname === '/api/tawrida/credit-eligibility' ||
       pathname === '/api/tawrida/invoice')
   ) {
@@ -501,6 +513,52 @@ export async function handleTawridaApiRequest(
           nameEn: i.nameEn,
         })),
       },
+    });
+    return true;
+  }
+
+  // 2b. GET /api/tawrida/kitchen-list?phone=...&vip=... (Scoped kitchen pantry list + order frequency profile)
+  if (pathname === '/api/tawrida/kitchen-list' && method === 'GET') {
+    const db = readDb();
+    const vipToken = (parsedUrl.searchParams.get('vip') || '').trim();
+    let phone = (parsedUrl.searchParams.get('phone') || '').trim();
+    let restaurantName: string | undefined;
+
+    if (vipToken && vipToken.length >= 8) {
+      const acc = db.creditAccounts.find(
+        (a) => a.active && Boolean(a.vipToken) && a.vipToken === vipToken
+      );
+      if (acc) {
+        phone = acc.contactPhone;
+        restaurantName = acc.restaurantName;
+      }
+    }
+
+    const norm = normalizePhoneKey(phone);
+    if (!norm || norm.length < 9) {
+      sendJson(res, 200, {
+        found: false,
+        normalizedPhone: norm,
+        totalOrders: 0,
+        assignedList: [],
+        historyItems: [],
+      });
+      return true;
+    }
+
+    const assignedRecord = db.kitchenLists?.[norm];
+    const assignedList = Array.isArray(assignedRecord?.items) ? assignedRecord.items : [];
+    const history = computeRestaurantOrderHistory(db.orders, norm);
+    const resolvedName =
+      restaurantName || assignedRecord?.restaurantName || history.latestRestaurantName;
+
+    sendJson(res, 200, {
+      found: assignedList.length > 0 || history.historyItems.length > 0,
+      normalizedPhone: norm,
+      restaurantName: resolvedName,
+      totalOrders: history.totalOrders,
+      assignedList,
+      historyItems: history.historyItems,
     });
     return true;
   }
@@ -873,6 +931,7 @@ export async function handleTawridaApiRequest(
         products: db.products,
         orders: db.orders,
         creditAccounts: db.creditAccounts,
+        kitchenLists: db.kitchenLists || {},
       });
       return true;
     }
@@ -1569,6 +1628,76 @@ export async function handleTawridaApiRequest(
         return true;
       } catch {
         sendJson(res, 400, { success: false, error: 'تعذر تسجيل السداد.' });
+        return true;
+      }
+    }
+
+    // PUT /api/tawrida/admin/kitchen-list (Assign or clear a restaurant's saved quick-order pantry list)
+    if (pathname === '/api/tawrida/admin/kitchen-list' && method === 'PUT') {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as {
+          contactPhone?: string;
+          restaurantName?: string;
+          items?: PantryListItem[];
+        };
+        const contactPhone = (body.contactPhone || '').trim();
+        const normalizedPhone = normalizePhoneKey(contactPhone);
+        if (!normalizedPhone || !isValidSaudiPhone(contactPhone)) {
+          sendJson(res, 400, { success: false, error: 'يرجى إدخال رقم جوال مطعم صحيح.' });
+          return true;
+        }
+        const restaurantName = (body.restaurantName || '').trim().slice(0, 140) || contactPhone;
+        const validProductIds = new Set(db.products.map((p) => p.id));
+        const seen = new Set<string>();
+        const cleanItems: PantryListItem[] = [];
+        for (const rawItem of Array.isArray(body.items) ? body.items : []) {
+          const productId = typeof rawItem?.productId === 'string' ? rawItem.productId.trim() : '';
+          if (!productId || seen.has(productId) || !validProductIds.has(productId)) continue;
+          seen.add(productId);
+          const qtyNum = Number(rawItem.defaultQty);
+          const defaultQty = Number.isFinite(qtyNum) && qtyNum >= 1 ? Math.min(500, Math.round(qtyNum)) : 1;
+          const countNum = Number(rawItem.orderCount);
+          const freqNum = Number(rawItem.orderFrequencyPercent);
+          cleanItems.push({
+            productId,
+            defaultQty,
+            ...(Number.isFinite(countNum) && countNum >= 0
+              ? { orderCount: Math.round(countNum) }
+              : {}),
+            ...(Number.isFinite(freqNum) && freqNum >= 0
+              ? { orderFrequencyPercent: Math.min(100, Math.round(freqNum)) }
+              : {}),
+          });
+          if (cleanItems.length >= 100) break;
+        }
+
+        const nowIso = new Date().toISOString();
+        const savedList: RestaurantKitchenList = {
+          normalizedPhone,
+          restaurantName,
+          items: cleanItems,
+          updatedAt: nowIso,
+        };
+
+        if (!db.kitchenLists || typeof db.kitchenLists !== 'object') {
+          db.kitchenLists = {};
+        }
+        if (cleanItems.length === 0) {
+          delete db.kitchenLists[normalizedPhone];
+        } else {
+          db.kitchenLists[normalizedPhone] = savedList;
+        }
+
+        await persistDb(db);
+        await saveKitchenListToCloud(savedList);
+        sendJson(res, 200, {
+          success: true,
+          kitchenList: savedList,
+          kitchenLists: db.kitchenLists,
+        });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر حفظ قائمة المطعم السريعة.' });
         return true;
       }
     }

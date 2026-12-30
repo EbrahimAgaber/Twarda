@@ -254,3 +254,103 @@ export const DEFAULT_CATEGORIES: CatalogCategory[] = [
   { id: 'cleaning', ...CATEGORY_META.cleaning },
   { id: 'produce', ...CATEGORY_META.produce },
 ];
+
+export type ProduceAisleId =
+  | 'cooking_basics'
+  | 'salad_veg'
+  | 'herbs_greens'
+  | 'citrus_fruits'
+  | 'other_produce';
+
+export interface ProduceAisleMeta {
+  id: ProduceAisleId;
+  ar: string;
+  en: string;
+  hintAr: string;
+  hintEn: string;
+}
+
+export const PRODUCE_AISLES: ProduceAisleMeta[] = [
+  {
+    id: 'cooking_basics',
+    ar: 'أساسيات الطبخ',
+    en: 'Cooking Basics',
+    hintAr: 'بصل · بطاطس · ثوم · زنجبيل',
+    hintEn: 'Onions · Potatoes · Garlic · Ginger',
+  },
+  {
+    id: 'salad_veg',
+    ar: 'خضار السلطات',
+    en: 'Salad & Fresh Veg',
+    hintAr: 'خيار · طماطم · خس · فلفل رومي · جزر',
+    hintEn: 'Cucumber · Tomato · Lettuce · Peppers',
+  },
+  {
+    id: 'herbs_greens',
+    ar: 'الورقيات والأعشاب',
+    en: 'Herbs & Leafy Greens',
+    hintAr: 'بقدونس · كزبرة · نعناع · جرجير · شبث',
+    hintEn: 'Parsley · Coriander · Mint · Arugula · Dill',
+  },
+  {
+    id: 'citrus_fruits',
+    ar: 'الحمضيات والفواكه',
+    en: 'Citrus & Fruits',
+    hintAr: 'ليمون · برتقال · رمان · فواكه طازجة',
+    hintEn: 'Lemon · Orange · Pomegranate · Fruits',
+  },
+  {
+    id: 'other_produce',
+    ar: 'خضار متنوعة',
+    en: 'Other Vegetables',
+    hintAr: 'كوسة · باذنجان · مشروم · بروكلي',
+    hintEn: 'Zucchini · Eggplant · Mushroom · Broccoli',
+  },
+];
+
+export type KitchenItemTier = 'daily' | 'regular' | 'occasional';
+
+export interface PantryListItem {
+  productId: string;
+  defaultQty: number;
+  orderCount?: number;
+  orderFrequencyPercent?: number;
+}
+
+export interface RestaurantKitchenList {
+  normalizedPhone: string;
+  restaurantName: string;
+  items: PantryListItem[];
+  updatedAt: string;
+}
+
+export interface KitchenHistoryItem {
+  productId: string;
+  orderCount: number;
+  orderFrequencyPercent: number;
+  typicalQty: number;
+  lastQty: number;
+  lastOrderedAt: string;
+}
+
+export interface KitchenListLookupResponse {
+  found: boolean;
+  normalizedPhone: string;
+  restaurantName?: string;
+  totalOrders: number;
+  assignedList: PantryListItem[];
+  historyItems: KitchenHistoryItem[];
+}
+
+export interface KitchenSheetEntry {
+  product: WholesaleProduct;
+  defaultQty: number;
+  orderCount: number;
+  orderFrequencyPercent: number;
+  tier: KitchenItemTier;
+  inAssignedList: boolean;
+  inOrderHistory: boolean;
+  inLocalPinned: boolean;
+  lastOrderedAt?: string;
+}
+

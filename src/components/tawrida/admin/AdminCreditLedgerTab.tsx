@@ -8,13 +8,20 @@ import {
   Copy,
   Check,
   QrCode,
+  ListChecks,
 } from 'lucide-react';
-import type { CreditAccount, Lang } from '../../../types/tawrida';
-import { formatSAR } from '../../../utils/tawridaLogic';
+import type {
+  CreditAccount,
+  Lang,
+  RestaurantKitchenList,
+} from '../../../types/tawrida';
+import { formatSAR, normalizePhoneKey } from '../../../utils/tawridaLogic';
 import type { QrPrintTarget } from './StoreQrPrintModal';
+import type { RestaurantListTarget } from './AdminRestaurantListModal';
 
 interface AdminCreditLedgerTabProps {
   accounts: CreditAccount[];
+  kitchenLists?: Record<string, RestaurantKitchenList>;
   lang: Lang;
   onUpsertAccount: (payload: {
     id?: string;
@@ -27,14 +34,17 @@ interface AdminCreditLedgerTabProps {
   }) => Promise<void>;
   onRecordPayment: (accountId: string, payload: { amount: number; note?: string }) => Promise<void>;
   onOpenQrPrint?: (target: QrPrintTarget) => void;
+  onOpenKitchenList?: (target: RestaurantListTarget) => void;
 }
 
 export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
   accounts,
+  kitchenLists = {},
   lang,
   onUpsertAccount,
   onRecordPayment,
   onOpenQrPrint,
+  onOpenKitchenList,
 }) => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [restaurantName, setRestaurantName] = useState('');
@@ -54,6 +64,13 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
     () => accounts.reduce((sum, a) => sum + (a.currentBalance || 0), 0),
     [accounts]
   );
+
+  const standaloneLists = useMemo(() => {
+    const accountPhones = new Set(accounts.map((a) => normalizePhoneKey(a.contactPhone)));
+    return Object.values(kitchenLists).filter(
+      (list) => list.items?.length > 0 && !accountPhones.has(list.normalizedPhone)
+    );
+  }, [accounts, kitchenLists]);
 
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,7 +146,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="px-4 py-2 rounded-xl bg-amber-50 border border-amber-200 text-center">
             <span className="block text-[11px] font-semibold text-amber-900">
               {lang === 'ar' ? 'إجمالي المبالغ غير المسددة' : 'Total Unpaid Balances'}
@@ -138,6 +155,25 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
               {formatSAR(totalOutstanding, lang)}
             </span>
           </div>
+
+          {onOpenKitchenList && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenKitchenList({
+                  restaurantName: '',
+                  contactPhone: '',
+                  initialItems: [],
+                  editablePhone: true,
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:border-[#059669] text-[#0F2942] text-xs sm:text-sm font-bold cursor-pointer min-h-[44px]"
+              data-testid="admin-new-kitchen-list-btn"
+            >
+              <ListChecks className="w-4 h-4 text-[#059669]" />
+              <span>{lang === 'ar' ? 'قائمة توريد لمطعم' : 'Assign Kitchen List'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -297,6 +333,40 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                         <span>QR</span>
                       </button>
                     )}
+                    {onOpenKitchenList && (() => {
+                      const normPhone = normalizePhoneKey(acc.contactPhone);
+                      const assigned = kitchenLists[normPhone];
+                      const count = assigned?.items?.length || 0;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenKitchenList({
+                              restaurantName: acc.restaurantName,
+                              contactPhone: acc.contactPhone,
+                              initialItems: assigned?.items || [],
+                            })
+                          }
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                            count > 0
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                              : 'bg-slate-50 border-slate-200 text-[#0F2942] hover:bg-slate-100'
+                          }`}
+                          data-testid={`edit-kitchen-list-${acc.id}`}
+                        >
+                          <ListChecks className="w-3 h-3 text-[#059669]" />
+                          <span>
+                            {lang === 'ar'
+                              ? count > 0
+                                ? `قائمة التوريد (${count})`
+                                : 'إعداد قائمة توريد'
+                              : count > 0
+                                ? `Kitchen List (${count})`
+                                : 'Set Kitchen List'}
+                          </span>
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       disabled={busyId === acc.id}
@@ -453,6 +523,53 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
           );
         })}
       </div>
+
+      {/* Standalone Restaurant Quick-Order Lists (Non-VIP Cash/Transfer Regulars) */}
+      {standaloneLists.length > 0 && onOpenKitchenList && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm sm:text-base font-extrabold text-[#0F2942] flex items-center gap-2">
+              <ListChecks className="w-4 h-4 text-[#059669]" />
+              <span>
+                {lang === 'ar'
+                  ? `قوائم التوريد السريعة لمطاعم أخرى (${standaloneLists.length})`
+                  : `Quick Kitchen Lists for Other Restaurants (${standaloneLists.length})`}
+              </span>
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {standaloneLists.map((list) => (
+              <div
+                key={list.normalizedPhone}
+                className="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-[#F8FAFC]"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold text-[#0F172A] truncate">
+                    {list.restaurantName}
+                  </p>
+                  <p className="text-xs text-slate-500 tabular-nums" dir="ltr">
+                    {list.normalizedPhone} · {list.items.length}{' '}
+                    {lang === 'ar' ? 'أصناف' : 'items'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenKitchenList({
+                      restaurantName: list.restaurantName,
+                      contactPhone: list.normalizedPhone,
+                      initialItems: list.items,
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:border-[#059669] text-xs font-bold text-[#0F2942] cursor-pointer shrink-0"
+                >
+                  {lang === 'ar' ? 'تعديل القائمة' : 'Edit List'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

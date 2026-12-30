@@ -3,7 +3,9 @@ import { Phone, ShoppingBag } from 'lucide-react';
 import type {
   B2BOrder,
   CartEntry,
+  KitchenListLookupResponse,
   Lang,
+  PantryListItem,
   RestaurantProfile,
   StoreConfig,
   WholesaleProduct,
@@ -11,6 +13,7 @@ import type {
 import { DEFAULT_STORE_CONFIG } from './data/tawridaDefaults';
 import {
   checkMonthlyTabEligibility,
+  fetchKitchenList,
   fetchLastOrderByPhone,
   fetchOrderForInvoice,
   getAdminSessionToken,
@@ -18,13 +21,13 @@ import {
 } from './services/tawridaApi';
 import { TawridaStoreManager } from './services/tawridaStoreManager';
 import { formatSAR, getEffectivePrice } from './utils/tawridaLogic';
+import { buildKitchenSheetEntries } from './utils/kitchenListLogic';
 import { CutoffBanner } from './components/tawrida/CutoffBanner';
 import { OfflineIndicator } from './components/tawrida/OfflineIndicator';
 import { TawridaHeader } from './components/tawrida/TawridaHeader';
-import {
-  RepeatLastOrderBar,
-  type RepeatableOrderSummary,
-} from './components/tawrida/RepeatLastOrderBar';
+import type { RepeatableOrderSummary } from './components/tawrida/RepeatLastOrderBar';
+import { MyKitchenSheet } from './components/tawrida/MyKitchenSheet';
+import { PasteWhatsAppListModal } from './components/tawrida/PasteWhatsAppListModal';
 import { WholesaleCatalog } from './components/tawrida/WholesaleCatalog';
 import { WholesaleCartDrawer } from './components/tawrida/WholesaleCartDrawer';
 import { WholesaleCheckoutModal } from './components/tawrida/WholesaleCheckoutModal';
@@ -44,6 +47,7 @@ const STORAGE_PROFILE_KEY = 'tawrida_profile_v1';
 const STORAGE_LAST_ORDER_KEY = 'tawrida_last_order_v1';
 const STORAGE_LANG_KEY = 'tawrida_lang_v1';
 const STORAGE_VIP_KEY = 'tawrida_vip_token_v1';
+const STORAGE_PINNED_LIST_KEY = 'tawrida_kitchen_pinned_v1';
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -101,10 +105,17 @@ export default function App() {
   const [lastOrder, setLastOrder] = useState<RepeatableOrderSummary | null>(() =>
     readJsonStorage<RepeatableOrderSummary | null>(STORAGE_LAST_ORDER_KEY, null)
   );
+  const [localPinned, setLocalPinned] = useState<PantryListItem[]>(() =>
+    readJsonStorage<PantryListItem[]>(STORAGE_PINNED_LIST_KEY, [])
+  );
+  const [serverKitchenList, setServerKitchenList] = useState<KitchenListLookupResponse | null>(
+    null
+  );
 
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [portalOpen, setPortalOpen] = useState(false);
+  const [pasteModalOpen, setPasteModalOpen] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<B2BOrder | null>(null);
   const [invoiceOrder, setInvoiceOrder] = useState<B2BOrder | null>(null);
 
@@ -192,7 +203,29 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Sync last order automatically by saved restaurant phone
+  // Sync last order & kitchen frequency sheet automatically by VIP token or saved restaurant phone
+  const refreshKitchenList = useCallback(
+    async (opts: { phone?: string; vip?: string | null }) => {
+      if (!opts.phone && !opts.vip) return null;
+      try {
+        const res = await fetchKitchenList(opts);
+        if (res.found) {
+          setServerKitchenList(res);
+          return res;
+        }
+      } catch {
+        // ignore offline
+      }
+      return null;
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!vipToken && !profile.contactPhone) return;
+    void refreshKitchenList({ phone: profile.contactPhone, vip: vipToken });
+  }, [vipToken, profile.contactPhone, refreshKitchenList]);
+
   useEffect(() => {
     if (lastOrder || !profile.contactPhone) return;
     fetchLastOrderByPhone(profile.contactPhone)
@@ -217,6 +250,14 @@ export default function App() {
     }
   }, [cart]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_PINNED_LIST_KEY, JSON.stringify(localPinned));
+    } catch {
+      // ignore
+    }
+  }, [localPinned]);
+
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
 
   const cartMap = useMemo(() => {
@@ -239,8 +280,25 @@ export default function App() {
     return { count, subtotal: Math.round(subtotal * 100) / 100 };
   }, [cart, productMap]);
 
+  const kitchenSheetEntries = useMemo(
+    () =>
+      buildKitchenSheetEntries({
+        products,
+        assignedList: serverKitchenList?.assignedList || [],
+        historyItems: serverKitchenList?.historyItems || [],
+        totalOrders: serverKitchenList?.totalOrders || 0,
+        localPinned,
+      }),
+    [products, serverKitchenList, localPinned]
+  );
+
+  const pinnedProductIds = useMemo(
+    () => new Set(localPinned.map((item) => item.productId)),
+    [localPinned]
+  );
+
   const handleAddProduct = useCallback(
-    (productId: string) => {
+    (productId: string, customInitialQty?: number) => {
       const product = productMap.get(productId);
       if (!product || !product.inStock || product.stockQuantity <= 0) return;
       setCart((prev) => {
@@ -249,7 +307,8 @@ export default function App() {
           const nextQty = Math.min(product.stockQuantity, existing.quantity + 1);
           return prev.map((c) => (c.productId === productId ? { ...c, quantity: nextQty } : c));
         }
-        const initialQty = Math.min(product.stockQuantity, Math.max(1, product.moq));
+        const requested = customInitialQty && customInitialQty > 0 ? customInitialQty : product.moq;
+        const initialQty = Math.min(product.stockQuantity, Math.max(1, product.moq, requested));
         return [...prev, { productId, quantity: initialQty }];
       });
     },
@@ -268,6 +327,77 @@ export default function App() {
         if (!exists) return [...prev, { productId, quantity: capped }];
         return prev.map((c) => (c.productId === productId ? { ...c, quantity: capped } : c));
       });
+    },
+    [productMap]
+  );
+
+  const handleTogglePinProduct = useCallback(
+    (productId: string) => {
+      const product = productMap.get(productId);
+      setLocalPinned((prev) => {
+        if (prev.some((p) => p.productId === productId)) {
+          return prev.filter((p) => p.productId !== productId);
+        }
+        return [
+          ...prev,
+          {
+            productId,
+            defaultQty: Math.max(1, product?.moq || 1),
+          },
+        ];
+      });
+    },
+    [productMap]
+  );
+
+  const handleFillKitchenEntries = useCallback(
+    (entriesToFill: CartEntry[]) => {
+      if (entriesToFill.length === 0) return;
+      setCart((prev) => {
+        const nextMap = new Map(prev.map((c) => [c.productId, c.quantity]));
+        for (const item of entriesToFill) {
+          const prod = productMap.get(item.productId);
+          if (!prod || !prod.active || !prod.inStock || prod.stockQuantity <= 0) continue;
+          const qty = Math.min(prod.stockQuantity, Math.max(prod.moq || 1, item.quantity));
+          const current = nextMap.get(prod.id) || 0;
+          nextMap.set(prod.id, Math.max(current, qty));
+        }
+        return Array.from(nextMap.entries()).map(([productId, quantity]) => ({
+          productId,
+          quantity,
+        }));
+      });
+    },
+    [productMap]
+  );
+
+  const handleApplyPastedWhatsAppList = useCallback(
+    (entriesToAdd: CartEntry[], itemsToSave: PantryListItem[]) => {
+      if (entriesToAdd.length > 0) {
+        setCart((prev) => {
+          const nextMap = new Map(prev.map((c) => [c.productId, c.quantity]));
+          for (const item of entriesToAdd) {
+            const prod = productMap.get(item.productId);
+            if (!prod || !prod.active || !prod.inStock || prod.stockQuantity <= 0) continue;
+            const qty = Math.min(prod.stockQuantity, Math.max(prod.moq || 1, item.quantity));
+            nextMap.set(prod.id, qty);
+          }
+          return Array.from(nextMap.entries()).map(([productId, quantity]) => ({
+            productId,
+            quantity,
+          }));
+        });
+        setCartOpen(true);
+      }
+      if (itemsToSave.length > 0) {
+        setLocalPinned((prev) => {
+          const map = new Map(prev.map((p) => [p.productId, p]));
+          for (const item of itemsToSave) {
+            map.set(item.productId, item);
+          }
+          return Array.from(map.values());
+        });
+      }
     },
     [productMap]
   );
@@ -308,19 +438,52 @@ export default function App() {
     [handleRepeatOrder]
   );
 
-  const handleLookupLastOrder = useCallback(
-    async (phone: string): Promise<RepeatableOrderSummary | null> => {
-      const res = await fetchLastOrderByPhone(phone);
-      if (res.found && res.lastOrder) {
-        setLastOrder(res.lastOrder);
+  const handleLookupKitchenAndOrderByPhone = useCallback(
+    async (phone: string): Promise<{ foundList: boolean; foundOrder: boolean }> => {
+      const [listRes, orderRes] = await Promise.all([
+        fetchKitchenList({ phone }).catch(() => null),
+        fetchLastOrderByPhone(phone).catch(() => null),
+      ]);
+
+      let foundList = false;
+      let foundOrder = false;
+
+      if (listRes?.found) {
+        foundList = true;
+        setServerKitchenList(listRes);
+      }
+
+      if (orderRes?.found && orderRes.lastOrder) {
+        foundOrder = true;
+        setLastOrder(orderRes.lastOrder);
         try {
-          localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(res.lastOrder));
+          localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(orderRes.lastOrder));
         } catch {
           // ignore
         }
-        return res.lastOrder;
       }
-      return null;
+
+      if (foundList || foundOrder) {
+        setProfile((prev) => {
+          const next: RestaurantProfile = {
+            ...prev,
+            contactPhone: phone.trim(),
+            restaurantName:
+              prev.restaurantName ||
+              listRes?.restaurantName ||
+              orderRes?.lastOrder?.restaurantName ||
+              '',
+          };
+          try {
+            localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+
+      return { foundList, foundOrder };
     },
     []
   );
@@ -334,37 +497,41 @@ export default function App() {
     }
   }, []);
 
-  const handleOrderCreated = useCallback((order: B2BOrder) => {
-    setCheckoutOpen(false);
-    setCartOpen(false);
-    setCart([]);
-    setConfirmedOrder(order);
+  const handleOrderCreated = useCallback(
+    (order: B2BOrder) => {
+      setCheckoutOpen(false);
+      setCartOpen(false);
+      setCart([]);
+      setConfirmedOrder(order);
 
-    const summary: RepeatableOrderSummary = {
-      orderNumber: order.orderNumber,
-      createdAt: order.createdAt,
-      grandTotal: order.grandTotal,
-      restaurantName: order.restaurantName,
-      items: order.items.map((i) => ({
-        productId: i.productId,
-        quantity: i.quantity,
-        nameAr: i.nameAr,
-        nameEn: i.nameEn,
-      })),
-    };
-    setLastOrder(summary);
-    try {
-      localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(summary));
-    } catch {
-      // ignore
-    }
+      const summary: RepeatableOrderSummary = {
+        orderNumber: order.orderNumber,
+        createdAt: order.createdAt,
+        grandTotal: order.grandTotal,
+        restaurantName: order.restaurantName,
+        items: order.items.map((i) => ({
+          productId: i.productId,
+          quantity: i.quantity,
+          nameAr: i.nameAr,
+          nameEn: i.nameEn,
+        })),
+      };
+      setLastOrder(summary);
+      try {
+        localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(summary));
+      } catch {
+        // ignore
+      }
 
-    // Mirror order immediately to Firestore for live /admin onSnapshot reception
-    void TawridaStoreManager.mirrorOrderToFirestore(order);
-    if (vipToken) {
-      void refreshVipCredit(vipToken);
-    }
-  }, [vipToken, refreshVipCredit]);
+      // Mirror order immediately to Firestore for live /admin onSnapshot reception
+      void TawridaStoreManager.mirrorOrderToFirestore(order);
+      void refreshKitchenList({ phone: order.contactPhone, vip: vipToken });
+      if (vipToken) {
+        void refreshVipCredit(vipToken);
+      }
+    },
+    [vipToken, refreshVipCredit, refreshKitchenList]
+  );
 
   const navigateTo = (target: 'store' | 'admin') => {
     const nextPath = target === 'admin' ? '/admin' : '/';
@@ -489,23 +656,42 @@ export default function App() {
           </div>
         )}
 
-        {/* Pinned 1-Tap Repeat Last Order */}
-        <RepeatLastOrderBar
+        {/* Pinned 3-Click My Kitchen Order Sheet + WhatsApp Paste Hub */}
+        <MyKitchenSheet
           lang={lang}
-          lastOrder={lastOrder}
+          entries={kitchenSheetEntries}
+          restaurantName={
+            vipCredit?.restaurantName ||
+            serverKitchenList?.restaurantName ||
+            profile.restaurantName ||
+            undefined
+          }
+          totalOrders={serverKitchenList?.totalOrders || 0}
+          cartMap={cartMap}
+          cartCount={cartTotals.count}
+          cartSubtotal={cartTotals.subtotal}
           savedPhone={profile.contactPhone}
-          onRepeatOrder={handleRepeatOrder}
-          onLookupByPhone={handleLookupLastOrder}
+          lastOrder={lastOrder}
+          onFillEntries={handleFillKitchenEntries}
+          onAddProduct={handleAddProduct}
+          onChangeQty={handleChangeQty}
+          onUnpinLocal={handleTogglePinProduct}
+          onOpenPasteModal={() => setPasteModalOpen(true)}
+          onLookupByPhone={handleLookupKitchenAndOrderByPhone}
+          onRepeatLastOrder={handleRepeatOrder}
+          onProceedCheckout={() => setCheckoutOpen(true)}
         />
 
-        {/* High-Performance Paginated Wholesale Catalog */}
+        {/* High-Performance Smart Wholesale Catalog (Sub-Aisles + Compact Quick Sheet) */}
         <WholesaleCatalog
           products={products}
           config={config}
           cartMap={cartMap}
+          pinnedProductIds={pinnedProductIds}
           lang={lang}
           onAdd={handleAddProduct}
           onChangeQty={handleChangeQty}
+          onTogglePin={handleTogglePinProduct}
           onNavigateAdmin={() => navigateTo('admin')}
         />
       </main>
@@ -558,6 +744,14 @@ export default function App() {
       </footer>
 
       {/* Modals & Drawers */}
+      <PasteWhatsAppListModal
+        open={pasteModalOpen}
+        onClose={() => setPasteModalOpen(false)}
+        lang={lang}
+        products={products}
+        onApplyToCart={handleApplyPastedWhatsAppList}
+      />
+
       <WholesaleCartDrawer
         open={cartOpen}
         onClose={() => setCartOpen(false)}

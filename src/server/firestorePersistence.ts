@@ -6,6 +6,7 @@ import type {
   B2BOrder,
   CreditAccount,
   CreditLedgerEntry,
+  RestaurantKitchenList,
   StoreConfig,
   WholesaleProduct,
 } from '../types/tawrida';
@@ -22,6 +23,7 @@ export interface CloudLoadedDatabase {
   products: WholesaleProduct[];
   orders: B2BOrder[];
   creditAccounts: CreditAccount[];
+  kitchenLists: Record<string, RestaurantKitchenList>;
   adminCredential?: ClaimedAdminCredential;
 }
 
@@ -91,7 +93,7 @@ export async function loadDatabaseFromFirestore(): Promise<CloudLoadedDatabase |
   if (!fsDb) return null;
 
   try {
-    const [cfgSnap, productsSnap, secretsSnap, ordersSnap, creditsSnap, credSnap] =
+    const [cfgSnap, productsSnap, secretsSnap, ordersSnap, creditsSnap, credSnap, kitchenListsSnap] =
       await Promise.all([
         fsDb.collection('config').doc('store').get(),
         fsDb.collection('products').limit(1000).get(),
@@ -99,6 +101,7 @@ export async function loadDatabaseFromFirestore(): Promise<CloudLoadedDatabase |
         fsDb.collection('orders').orderBy('createdAt', 'desc').limit(500).get(),
         fsDb.collection('creditAccounts').limit(500).get(),
         fsDb.collection('adminMeta').doc('credential').get(),
+        fsDb.collection('kitchenLists').limit(500).get(),
       ]);
 
     const config: StoreConfig = cfgSnap.exists
@@ -146,11 +149,19 @@ export async function loadDatabaseFromFirestore(): Promise<CloudLoadedDatabase |
       })
     );
 
+    const kitchenLists: Record<string, RestaurantKitchenList> = {};
+    kitchenListsSnap.forEach((docSnap) => {
+      const data = docSnap.data() as RestaurantKitchenList;
+      if (data && data.normalizedPhone && Array.isArray(data.items)) {
+        kitchenLists[data.normalizedPhone] = data;
+      }
+    });
+
     const adminCredential = credSnap.exists
       ? (credSnap.data() as ClaimedAdminCredential)
       : undefined;
 
-    return { config, products, orders, creditAccounts, adminCredential };
+    return { config, products, orders, creditAccounts, kitchenLists, adminCredential };
   } catch (err) {
     console.error('Firestore initial load failed:', err);
     return null;
@@ -385,4 +396,23 @@ export async function getMediaFromCloud(
     buffer: Buffer.from(docData.data, 'base64'),
   };
 }
+
+export async function saveKitchenListToCloud(list: RestaurantKitchenList): Promise<void> {
+  const fsDb = getAdminFirestore();
+  if (!fsDb) return;
+  const ref = fsDb.collection('kitchenLists').doc(list.normalizedPhone);
+  if (!list.items || list.items.length === 0) {
+    await ref.delete().catch(() => {});
+    return;
+  }
+  await ref.set(
+    stripUndefined({
+      normalizedPhone: list.normalizedPhone,
+      restaurantName: list.restaurantName,
+      items: list.items.map((item) => stripUndefined(item as unknown as Record<string, unknown>)),
+      updatedAt: list.updatedAt,
+    })
+  );
+}
+
 

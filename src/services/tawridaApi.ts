@@ -3,7 +3,10 @@ import {
   CartEntry,
   CreditAccount,
   CustomerPortalLookup,
+  KitchenListLookupResponse,
+  PantryListItem,
   PaymentMethod,
+  RestaurantKitchenList,
   StoreConfig,
   WholesaleProduct,
 } from '../types/tawrida';
@@ -98,6 +101,20 @@ export async function fetchLastOrderByPhone(
     { headers: { Accept: 'application/json' } }
   );
   return parseJson<LastOrderLookupResponse>(res);
+}
+
+export async function fetchKitchenList(params: {
+  phone?: string;
+  vip?: string | null;
+}): Promise<KitchenListLookupResponse> {
+  const qs = new URLSearchParams();
+  if (params.phone?.trim()) qs.set('phone', params.phone.trim());
+  if (params.vip?.trim()) qs.set('vip', params.vip.trim());
+  const res = await fetch(`/api/tawrida/kitchen-list?${qs.toString()}`, {
+    cache: 'no-store',
+    headers: { Accept: 'application/json' },
+  });
+  return parseJson<KitchenListLookupResponse>(res);
 }
 
 export interface CreditEligibilityResponse {
@@ -225,6 +242,7 @@ export interface AdminDashboardState {
   products: WholesaleProduct[];
   orders: B2BOrder[];
   creditAccounts: CreditAccount[];
+  kitchenLists?: Record<string, RestaurantKitchenList>;
 }
 
 export async function fetchAdminState(): Promise<AdminDashboardState> {
@@ -371,5 +389,22 @@ export async function recordCreditPayment(
       body: JSON.stringify(payload),
     }
   );
+  return parseJson(res);
+}
+
+export async function saveAdminKitchenList(payload: {
+  contactPhone: string;
+  restaurantName: string;
+  items: PantryListItem[];
+}): Promise<{
+  success: boolean;
+  kitchenList: RestaurantKitchenList;
+  kitchenLists: Record<string, RestaurantKitchenList>;
+}> {
+  const res = await fetch('/api/tawrida/admin/kitchen-list', {
+    method: 'PUT',
+    headers: adminHeaders(),
+    body: JSON.stringify(payload),
+  });
   return parseJson(res);
 }

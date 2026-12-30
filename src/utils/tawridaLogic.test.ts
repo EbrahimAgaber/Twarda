@@ -25,6 +25,13 @@ import {
   recalculateAdjustedOrder,
   slugifyCategoryId,
 } from './tawridaLogic';
+import {
+  buildKitchenSheetEntries,
+  classifyProduceAisle,
+  computeRestaurantOrderHistory,
+  parseAndMatchQuickList,
+  sortCatalogProductsForKitchen,
+} from './kitchenListLogic';
 
 const SAMPLE_PRODUCTS: WholesaleProduct[] = [
   {
@@ -560,3 +567,182 @@ test('findDuplicateProducts detects SKU and normalized Arabic name+unit duplicat
 
   assert.deepEqual([...report.extraDuplicateIds].sort(), ['dup-bags-2', 'tw-old-tomato']);
 });
+
+test('classifyProduceAisle and sortCatalogProductsForKitchen organize produce into stations with variants side-by-side', () => {
+  const makeProduce = (id: string, nameAr: string, price: number): WholesaleProduct => ({
+    ...SAMPLE_PRODUCTS[3],
+    id,
+    sku: id.toUpperCase(),
+    nameAr,
+    nameEn: nameAr,
+    category: 'produce',
+    price,
+    salePrice: undefined,
+  });
+
+  const scrambled: WholesaleProduct[] = [
+    makeProduce('p-orange', 'برتقال عصير كبير كرتون', 85),
+    makeProduce('p-baby-carrot', 'جزر ببي', 12),
+    makeProduce('p-dill', 'شبث', 4),
+    makeProduce('p-tomato-tray', 'صحن طماطم', 5),
+    makeProduce('p-peeled-garlic', 'ثوم مقشر', 18),
+    makeProduce('p-carrot', 'جزر', 6),
+    makeProduce('p-bell-green', 'فلفل رومي أخضر', 22),
+    makeProduce('p-garlic', 'ثوم', 14),
+    makeProduce('p-onion', 'بصل', 25),
+    makeProduce('p-green-onion', 'بصل أخضر', 3),
+  ];
+
+  assert.equal(classifyProduceAisle(scrambled[0]), 'citrus_fruits');
+  assert.equal(classifyProduceAisle(scrambled[1]), 'salad_veg');
+  assert.equal(classifyProduceAisle(scrambled[2]), 'herbs_greens');
+  assert.equal(classifyProduceAisle(scrambled[3]), 'salad_veg');
+  assert.equal(classifyProduceAisle(scrambled[4]), 'cooking_basics');
+  assert.equal(classifyProduceAisle(scrambled[6]), 'salad_veg');
+  assert.equal(classifyProduceAisle(scrambled[8]), 'cooking_basics');
+  assert.equal(classifyProduceAisle(scrambled[9]), 'herbs_greens');
+
+  const sorted = sortCatalogProductsForKitchen(scrambled);
+  const ids = sorted.map((p) => p.id);
+
+  // Cooking basics first: onion -> garlic -> peeled garlic
+  assert.ok(ids.indexOf('p-onion') < ids.indexOf('p-garlic'));
+  assert.equal(ids.indexOf('p-garlic') + 1, ids.indexOf('p-peeled-garlic'));
+
+  // Salad veg next: tomato -> bell pepper -> carrot right next to baby carrot
+  assert.ok(ids.indexOf('p-peeled-garlic') < ids.indexOf('p-tomato-tray'));
+  assert.equal(ids.indexOf('p-carrot') + 1, ids.indexOf('p-baby-carrot'));
+
+  // Herbs before citrus
+  assert.ok(ids.indexOf('p-dill') < ids.indexOf('p-orange'));
+});
+
+test('parseAndMatchQuickList handles both WhatsApp lists and restaurant analytics CSV accurately', () => {
+  const makeProd = (id: string, nameAr: string, price: number, unit: WholesaleProduct['unit'] = 'pack'): WholesaleProduct => ({
+    ...SAMPLE_PRODUCTS[3],
+    id,
+    sku: id.toUpperCase(),
+    nameAr,
+    nameEn: nameAr,
+    category: 'produce',
+    unit,
+    unitLabelAr: unit === 'carton' ? 'كرتون' : 'شدة',
+    unitLabelEn: unit === 'carton' ? 'Carton' : 'Pack',
+    price,
+    salePrice: undefined,
+  });
+
+  const catalog: WholesaleProduct[] = [
+    makeProd('p-onion', 'بصل', 25, 'sack'),
+    makeProd('p-cucumber', 'خيار', 18, 'crate'),
+    makeProd('p-lettuce', 'خس', 16, 'carton'),
+    makeProd('p-tomato-tray', 'صحن طماطم', 5, 'pack'),
+    makeProd('p-carrot', 'جزر', 6, 'pack'),
+    makeProd('p-baby-carrot', 'جزر ببي', 12, 'pack'),
+    makeProd('p-orange-carton', 'برتقال عصير كبير كرتون', 85, 'carton'),
+    makeProd('p-lemon', 'ليمون', 32, 'carton'),
+    makeProd('p-dill', 'شبت', 4, 'pack'), // synonym of شبث
+    makeProd('p-parsley', 'بقدونس', 3, 'pack'),
+  ];
+
+  // 1. WhatsApp plain-text list with Arabic digits, bullets, leading & trailing quantities
+  const waText = `• بصل ٢
+3 خيار
+طماطم - 4
+جزر 2
+شبت 5
+برتقال كرتون 1`;
+  const waResult = parseAndMatchQuickList(waText, catalog);
+  assert.equal(waResult.format, 'text');
+  assert.equal(waResult.matchedCount, 6);
+  assert.equal(waResult.unmatchedCount, 0);
+  assert.equal(waResult.lines[0].matchedProduct?.id, 'p-onion');
+  assert.equal(waResult.lines[0].quantity, 2);
+  assert.equal(waResult.lines[1].matchedProduct?.id, 'p-cucumber');
+  assert.equal(waResult.lines[1].quantity, 3);
+  assert.equal(waResult.lines[2].matchedProduct?.id, 'p-tomato-tray');
+  assert.equal(waResult.lines[2].quantity, 4);
+  // Exact match "جزر" must beat "جزر ببي", while keeping "جزر ببي" in alternatives!
+  assert.equal(waResult.lines[3].matchedProduct?.id, 'p-carrot');
+  assert.ok(waResult.lines[3].candidates.some((c) => c.id === 'p-baby-carrot'));
+  assert.equal(waResult.lines[5].matchedProduct?.id, 'p-orange-carton');
+
+  // 2. Real restaurant analytics CSV format (including شبث -> شبت synonym & frequency preservation)
+  const analyticsCsv = [
+    'product_name_ar,in_your_list,in_extracted_list,order_count,order_frequency_percent',
+    'خيار,1,1,8.0,80.0',
+    'طماطم,1,1,4.0,40.0',
+    'شبث,0,1,2.0,20.0',
+    'برتقال,1,1,7.0,70.0',
+  ].join('\n');
+  const csvResult = parseAndMatchQuickList(analyticsCsv, catalog);
+  assert.equal(csvResult.format, 'csv');
+  assert.equal(csvResult.matchedCount, 4);
+  assert.equal(csvResult.lines[0].orderFrequencyPercent, 80);
+  assert.equal(csvResult.lines[0].orderCount, 8);
+  assert.equal(csvResult.lines[2].matchedProduct?.id, 'p-dill');
+  assert.equal(csvResult.lines[2].orderFrequencyPercent, 20);
+
+  // Build tiered kitchen sheet from imported CSV items
+  const sheet = buildKitchenSheetEntries({
+    products: catalog,
+    assignedList: csvResult.lines
+      .filter((l) => l.matchedProduct)
+      .map((l) => ({
+        productId: l.matchedProduct!.id,
+        defaultQty: l.quantity,
+        orderCount: l.orderCount,
+        orderFrequencyPercent: l.orderFrequencyPercent,
+      })),
+  });
+  assert.equal(sheet.length, 4);
+  assert.equal(sheet[0].product.id, 'p-cucumber'); // 80% -> daily
+  assert.equal(sheet[0].tier, 'daily');
+  assert.equal(sheet[1].product.id, 'p-orange-carton'); // 70% -> daily
+  assert.equal(sheet[1].tier, 'daily');
+  assert.equal(sheet[2].product.id, 'p-tomato-tray'); // 40% -> regular
+  assert.equal(sheet[2].tier, 'regular');
+  assert.equal(sheet[3].product.id, 'p-dill'); // 20% -> occasional
+  assert.equal(sheet[3].tier, 'occasional');
+});
+
+test('computeRestaurantOrderHistory calculates real order frequency and median typical quantity', () => {
+  const mkOrder = (id: string, phone: string, status: B2BOrder['status'], items: B2BOrder['items']): B2BOrder => ({
+    ...SAMPLE_ORDERS[0],
+    id,
+    orderNumber: id,
+    contactPhone: phone,
+    status,
+    items,
+  });
+
+  const orders: B2BOrder[] = [
+    mkOrder('o1', '0551112222', 'delivered', [
+      { ...SAMPLE_ORDERS[0].items[0], productId: 'tw-prd-001', quantity: 6 },
+      { ...SAMPLE_ORDERS[0].items[1], productId: 'tw-dsp-013', quantity: 2 },
+    ]),
+    mkOrder('o2', '+966551112222', 'delivered', [
+      { ...SAMPLE_ORDERS[0].items[0], productId: 'tw-prd-001', quantity: 8 },
+    ]),
+    mkOrder('o3', '966551112222', 'new', [
+      { ...SAMPLE_ORDERS[0].items[0], productId: 'tw-prd-001', quantity: 10 },
+    ]),
+    // Cancelled order must be excluded
+    mkOrder('o4', '0551112222', 'cancelled', [
+      { ...SAMPLE_ORDERS[0].items[1], productId: 'tw-dsp-013', quantity: 99 },
+    ]),
+  ];
+
+  const hist = computeRestaurantOrderHistory(orders, '0551112222');
+  assert.equal(hist.totalOrders, 3);
+  assert.equal(hist.historyItems.length, 2);
+  // tw-prd-001 appeared in 3/3 = 100%, median(6,8,10) = 8
+  assert.equal(hist.historyItems[0].productId, 'tw-prd-001');
+  assert.equal(hist.historyItems[0].orderFrequencyPercent, 100);
+  assert.equal(hist.historyItems[0].typicalQty, 8);
+  // tw-dsp-013 appeared in 1/3 = 33%, typicalQty = 2
+  assert.equal(hist.historyItems[1].productId, 'tw-dsp-013');
+  assert.equal(hist.historyItems[1].orderFrequencyPercent, 33);
+  assert.equal(hist.historyItems[1].typicalQty, 2);
+});
+

@@ -17,7 +17,9 @@ import type {
   CreditAccount,
   Lang,
   OrderStatus,
+  PantryListItem,
   PaymentStatus,
+  RestaurantKitchenList,
   StoreConfig,
   WholesaleProduct,
 } from '../../../types/tawrida';
@@ -36,6 +38,10 @@ import { AdminCreditLedgerTab } from './AdminCreditLedgerTab';
 import { AdminSettingsTab } from './AdminSettingsTab';
 import { OrderAdjustModal } from './OrderAdjustModal';
 import { StoreQrPrintModal, type QrPrintTarget } from './StoreQrPrintModal';
+import {
+  AdminRestaurantListModal,
+  type RestaurantListTarget,
+} from './AdminRestaurantListModal';
 
 type AdminTab = 'orders' | 'batch' | 'driver' | 'catalog' | 'credit' | 'settings';
 
@@ -62,9 +68,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [products, setProducts] = useState<WholesaleProduct[]>([]);
   const [orders, setOrders] = useState<B2BOrder[]>([]);
   const [creditAccounts, setCreditAccounts] = useState<CreditAccount[]>([]);
+  const [kitchenLists, setKitchenLists] = useState<Record<string, RestaurantKitchenList>>({});
   const [liveOrderAlert, setLiveOrderAlert] = useState<B2BOrder | null>(null);
   const [adjustingOrder, setAdjustingOrder] = useState<B2BOrder | null>(null);
   const [qrPrintTarget, setQrPrintTarget] = useState<QrPrintTarget | null>(null);
+  const [kitchenListTarget, setKitchenListTarget] = useState<RestaurantListTarget | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
 
   // Real-time Firestore + Server subscription (identical ergonomics to Quick E-Commerce)
@@ -98,6 +106,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       },
       onCreditAccounts: (nextAccounts) => {
         setCreditAccounts(nextAccounts);
+      },
+      onKitchenLists: (nextLists) => {
+        setKitchenLists(nextLists);
       },
       onNewOrderArrived: (newOrder) => {
         playOrderNotificationSound();
@@ -248,6 +259,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setCreditAccounts(nextAccounts);
     } catch (err) {
       reportMutationError(err, 'تعذر تسجيل الدفعة.', 'Failed to record payment.');
+      throw err;
+    }
+  };
+
+  const handleSaveKitchenList = async (payload: {
+    contactPhone: string;
+    restaurantName: string;
+    items: PantryListItem[];
+  }) => {
+    setErrorMsg('');
+    try {
+      const nextLists = await TawridaStoreManager.saveKitchenList(payload);
+      setKitchenLists(nextLists);
+    } catch (err) {
+      reportMutationError(err, 'تعذر حفظ قائمة المطعم السريعة.', 'Failed to save kitchen list.');
       throw err;
     }
   };
@@ -471,10 +497,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {activeTab === 'credit' && (
               <AdminCreditLedgerTab
                 accounts={creditAccounts}
+                kitchenLists={kitchenLists}
                 lang={lang}
                 onUpsertAccount={handleUpsertCredit}
                 onRecordPayment={handleRecordPayment}
                 onOpenQrPrint={setQrPrintTarget}
+                onOpenKitchenList={setKitchenListTarget}
               />
             )}
             {activeTab === 'settings' && (
@@ -499,6 +527,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           lang={lang}
           onClose={() => setAdjustingOrder(null)}
           onSaveAdjustment={handleSaveOrderAdjustment}
+        />
+      )}
+
+      {kitchenListTarget && (
+        <AdminRestaurantListModal
+          target={kitchenListTarget}
+          products={products}
+          lang={lang}
+          onClose={() => setKitchenListTarget(null)}
+          onSave={handleSaveKitchenList}
         />
       )}
 
