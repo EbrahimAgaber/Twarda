@@ -9,25 +9,33 @@ import {
   Check,
   QrCode,
   ListChecks,
+  FileText,
+  MessageCircle,
+  RefreshCw,
 } from 'lucide-react';
 import type {
+  B2BOrder,
   CreditAccount,
   Lang,
   RestaurantKitchenList,
+  StoreConfig,
 } from '../../../types/tawrida';
-import { formatSAR, normalizePhoneKey } from '../../../utils/tawridaLogic';
+import { formatSAR, normalizePhoneKey, resolvePublicBaseUrl } from '../../../utils/tawridaLogic';
 import type { QrPrintTarget } from './StoreQrPrintModal';
 import type { RestaurantListTarget } from './AdminRestaurantListModal';
 
 interface AdminCreditLedgerTabProps {
   accounts: CreditAccount[];
   kitchenLists?: Record<string, RestaurantKitchenList>;
+  orders?: B2BOrder[];
+  config?: StoreConfig;
   lang: Lang;
   onUpsertAccount: (payload: {
     id?: string;
     restaurantName: string;
     contactPhone: string;
     creditLimit: number;
+    discountPercent?: number;
     active: boolean;
     notes?: string;
     regenerateVipToken?: boolean;
@@ -35,30 +43,62 @@ interface AdminCreditLedgerTabProps {
   onRecordPayment: (accountId: string, payload: { amount: number; note?: string }) => Promise<void>;
   onOpenQrPrint?: (target: QrPrintTarget) => void;
   onOpenKitchenList?: (target: RestaurantListTarget) => void;
+  onOpenStatement?: (account: CreditAccount) => void;
 }
 
 export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
   accounts,
   kitchenLists = {},
+  orders = [],
+  config,
   lang,
   onUpsertAccount,
   onRecordPayment,
   onOpenQrPrint,
   onOpenKitchenList,
+  onOpenStatement,
 }) => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [restaurantName, setRestaurantName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [creditLimit, setCreditLimit] = useState('1000');
+  const [discountPercent, setDiscountPercent] = useState('0');
   const [notes, setNotes] = useState('');
 
   const [paymentDrafts, setPaymentDrafts] = useState<Record<string, { amount: string; note: string }>>({});
+  const [discountDrafts, setDiscountDrafts] = useState<Record<string, string>>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const storeOrigin =
-    typeof window !== 'undefined' ? window.location.origin : 'https://tawrida.cloud.run';
+  const storeOrigin = useMemo(() => resolvePublicBaseUrl(config), [config]);
+
+  const restaurantTotals = useMemo(() => {
+    const map = new Map<
+      string,
+      { restaurantName: string; contactPhone: string; totalSpent: number; orderCount: number }
+    >();
+    for (const order of orders) {
+      if (order.status === 'cancelled') continue;
+      const key = normalizePhoneKey(order.contactPhone) || order.restaurantName.trim().toLowerCase();
+      if (!key) continue;
+      const prev = map.get(key);
+      if (prev) {
+        prev.totalSpent = Math.round((prev.totalSpent + (order.grandTotal || 0)) * 100) / 100;
+        prev.orderCount += 1;
+      } else {
+        map.set(key, {
+          restaurantName: order.restaurantName,
+          contactPhone: order.contactPhone,
+          totalSpent: Math.round((order.grandTotal || 0) * 100) / 100,
+          orderCount: 1,
+        });
+      }
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.totalSpent - a.totalSpent)
+      .slice(0, 8);
+  }, [orders]);
 
   const totalOutstanding = useMemo(
     () => accounts.reduce((sum, a) => sum + (a.currentBalance || 0), 0),
@@ -81,12 +121,14 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
         restaurantName: restaurantName.trim(),
         contactPhone: contactPhone.trim(),
         creditLimit: Math.max(100, Number(creditLimit) || 1000),
+        discountPercent: Math.min(50, Math.max(0, Number(discountPercent) || 0)),
         active: true,
         notes: notes.trim() || undefined,
       });
       setRestaurantName('');
       setContactPhone('');
       setCreditLimit('1000');
+      setDiscountPercent('0');
       setNotes('');
       setShowAddForm(false);
     } catch {
@@ -186,12 +228,43 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
         </div>
       </div>
 
-      {/* Add Account Form */}
+      {/* Add Account / VIP Link Form */}
       {showAddForm && (
         <form
           onSubmit={handleAddAccount}
-          className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
+          className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4"
+          data-testid="credit-add-vip-form"
         >
+          {restaurantTotals.length > 0 && (
+            <div className="space-y-2 pb-3 border-b border-slate-100">
+              <span className="block text-xs font-bold text-slate-600">
+                {lang === 'ar'
+                  ? 'اختيار سريع من المطاعم التي طلبت سابقاً:'
+                  : 'Quick-select from ordering restaurants:'}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {restaurantTotals.map((r) => (
+                  <button
+                    key={`${r.contactPhone}-${r.restaurantName}`}
+                    type="button"
+                    onClick={() => {
+                      setRestaurantName(r.restaurantName);
+                      setContactPhone(r.contactPhone);
+                      setCreditLimit(String(Math.max(1000, Math.ceil(r.totalSpent / 100) * 100)));
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-xs font-bold text-[#0F2942] cursor-pointer transition-colors"
+                  >
+                    <span>{r.restaurantName}</span>
+                    <span className="text-[11px] font-extrabold text-[#059669] tabular-nums">
+                      ({formatSAR(r.totalSpent, lang)})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
           <label className="block space-y-1 text-xs">
             <span className="font-bold text-slate-700">{lang === 'ar' ? 'اسم المطعم *' : 'Restaurant *'}</span>
             <input
@@ -226,6 +299,21 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
               className="w-full px-3 py-2.5 rounded-xl border border-slate-300 tabular-nums"
             />
           </label>
+          <label className="block space-y-1 text-xs">
+            <span className="font-bold text-slate-700">
+              {lang === 'ar' ? 'خصم خاص VIP (%)' : 'VIP Discount (%)'}
+            </span>
+            <input
+              type="number"
+              min="0"
+              max="50"
+              step="0.5"
+              value={discountPercent}
+              onChange={(e) => setDiscountPercent(e.target.value)}
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 tabular-nums"
+              data-testid="credit-new-discount-input"
+            />
+          </label>
           <label className="block space-y-1 text-xs sm:col-span-3">
             <span className="font-bold text-slate-700">
               {lang === 'ar' ? 'ملاحظات (اختياري)' : 'Notes (optional)'}
@@ -247,6 +335,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
           >
             {lang === 'ar' ? 'حفظ وإنشاء رابط VIP' : 'Save & Generate VIP Link'}
           </button>
+          </div>
         </form>
       )}
 
@@ -262,6 +351,9 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
         {accounts.map((acc) => {
           const remaining = Math.max(0, acc.creditLimit - acc.currentBalance);
           const isOverLimit = acc.creditLimit > 0 && acc.currentBalance > acc.creditLimit;
+          const utilPct =
+            acc.creditLimit > 0 ? Math.min(100, Math.round((acc.currentBalance / acc.creditLimit) * 100)) : 0;
+          const isNearLimit = !isOverLimit && acc.creditLimit > 0 && utilPct >= 80;
           const draft = paymentDrafts[acc.id] || { amount: '', note: '' };
           const isExpanded = expandedId === acc.id;
           const vipUrl = acc.vipToken ? `${storeOrigin}/?vip=${encodeURIComponent(acc.vipToken)}` : '';
@@ -292,6 +384,22 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                         {lang === 'ar' ? 'تجاوز الحد الائتماني' : 'Over Limit'}
                       </span>
                     )}
+                    {isNearLimit && (
+                      <span
+                        className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold"
+                        data-testid={`credit-near-limit-${acc.id}`}
+                      >
+                        {lang === 'ar' ? `قريب من الحد (${utilPct}%)` : `Near Limit (${utilPct}%)`}
+                      </span>
+                    )}
+                    {Number(acc.discountPercent || 0) > 0 && (
+                      <span
+                        className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold tabular-nums"
+                        data-testid={`credit-discount-badge-${acc.id}`}
+                      >
+                        {lang === 'ar' ? `خصم ${acc.discountPercent}%` : `-${acc.discountPercent}% VIP`}
+                      </span>
+                    )}
                     {vipUrl && (
                       <button
                         type="button"
@@ -314,6 +422,28 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                         </span>
                       </button>
                     )}
+                    {vipUrl && (() => {
+                      const cleanWaPhone = normalizePhoneKey(acc.contactPhone);
+                      const waMsg =
+                        lang === 'ar'
+                          ? `مرحباً ${acc.restaurantName}، تم تفعيل رابط VIP الخاص بكم في توريدة مع صلاحية الطلب بالآجل حتى ${formatSAR(acc.creditLimit, 'ar')}${Number(acc.discountPercent || 0) > 0 ? ` وخصم ${acc.discountPercent}%` : ''}:\n${vipUrl}`
+                          : `Hello ${acc.restaurantName}, your Tawrida VIP ordering link with ${formatSAR(acc.creditLimit, 'en')} monthly credit${Number(acc.discountPercent || 0) > 0 ? ` and ${acc.discountPercent}% discount` : ''} is ready:\n${vipUrl}`;
+                      const waHref = cleanWaPhone
+                        ? `https://wa.me/${cleanWaPhone}?text=${encodeURIComponent(waMsg)}`
+                        : `https://wa.me/?text=${encodeURIComponent(waMsg)}`;
+                      return (
+                        <a
+                          href={waHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-bold text-emerald-800"
+                          data-testid={`credit-whatsapp-${acc.id}`}
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          <span>{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
+                        </a>
+                      );
+                    })()}
                     {vipUrl && onOpenQrPrint && (
                       <button
                         type="button"
@@ -324,6 +454,9 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                             labelEn: `VIP Link — ${acc.restaurantName}`,
                             vipRestaurantName: acc.restaurantName,
                             vipCreditLimit: acc.creditLimit,
+                            vipDiscountPercent: acc.discountPercent,
+                            vipToken: acc.vipToken,
+                            initialMode: 'vip',
                             initialFormat: 'a4',
                           })
                         }
@@ -331,6 +464,39 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                       >
                         <QrCode className="w-3 h-3 text-[#059669]" />
                         <span>QR</span>
+                      </button>
+                    )}
+                    {vipUrl && (
+                      <button
+                        type="button"
+                        disabled={busyId === acc.id}
+                        onClick={async () => {
+                          setBusyId(acc.id);
+                          try {
+                            await onUpsertAccount({
+                              id: acc.id,
+                              restaurantName: acc.restaurantName,
+                              contactPhone: acc.contactPhone,
+                              creditLimit: acc.creditLimit,
+                              discountPercent: acc.discountPercent,
+                              active: acc.active,
+                              notes: acc.notes,
+                              regenerateVipToken: true,
+                            });
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        title={
+                          lang === 'ar'
+                            ? 'تجديد الرابط (يلغي الرابط السابق)'
+                            : 'Rotate link (revokes old link)'
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-600 cursor-pointer"
+                        data-testid={`credit-rotate-vip-${acc.id}`}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>{lang === 'ar' ? 'تجديد' : 'Rotate'}</span>
                       </button>
                     )}
                     {onOpenKitchenList && (() => {
@@ -367,6 +533,17 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                         </button>
                       );
                     })()}
+                    {onOpenStatement && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenStatement(acc)}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-bold text-[#0F2942] cursor-pointer"
+                        data-testid={`credit-statement-${acc.id}`}
+                      >
+                        <FileText className="w-3 h-3 text-[#0F2942]" />
+                        <span>{lang === 'ar' ? 'كشف حساب' : 'Statement'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={busyId === acc.id}
@@ -378,6 +555,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                             restaurantName: acc.restaurantName,
                             contactPhone: acc.contactPhone,
                             creditLimit: acc.creditLimit,
+                            discountPercent: acc.discountPercent,
                             active: !acc.active,
                             notes: acc.notes,
                           });
@@ -404,6 +582,54 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                       {formatSAR(remaining, lang)}
                     </strong>
                   </p>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                    <span className="font-bold text-slate-600">
+                      {lang === 'ar' ? 'نسبة خصم VIP (%):' : 'VIP Discount (%):'}
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.5"
+                      value={discountDrafts[acc.id] ?? String(acc.discountPercent || 0)}
+                      onChange={(e) =>
+                        setDiscountDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))
+                      }
+                      className="w-16 px-2 py-1 rounded-lg border border-slate-300 bg-white font-bold tabular-nums text-center"
+                      data-testid={`credit-discount-input-${acc.id}`}
+                    />
+                    <button
+                      type="button"
+                      disabled={busyId === acc.id}
+                      onClick={async () => {
+                        const rawVal = discountDrafts[acc.id] ?? String(acc.discountPercent || 0);
+                        const nextPct = Math.min(50, Math.max(0, Number(rawVal) || 0));
+                        setBusyId(acc.id);
+                        try {
+                          await onUpsertAccount({
+                            id: acc.id,
+                            restaurantName: acc.restaurantName,
+                            contactPhone: acc.contactPhone,
+                            creditLimit: acc.creditLimit,
+                            discountPercent: nextPct,
+                            active: acc.active,
+                            notes: acc.notes,
+                          });
+                          setDiscountDrafts((prev) => {
+                            const copy = { ...prev };
+                            delete copy[acc.id];
+                            return copy;
+                          });
+                        } finally {
+                          setBusyId(null);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#0F2942] hover:bg-[#173A5C] text-white font-bold cursor-pointer"
+                      data-testid={`credit-save-discount-${acc.id}`}
+                    >
+                      {lang === 'ar' ? 'حفظ الخصم' : 'Save %'}
+                    </button>
+                  </div>
                   {acc.notes && <p className="text-xs text-slate-500">{acc.notes}</p>}
                 </div>
 
@@ -424,6 +650,40 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
                   </span>
                 </div>
               </div>
+
+              {/* Credit Utilization Bar */}
+              {acc.creditLimit > 0 && (
+                <div className="space-y-1" data-testid={`credit-utilization-${acc.id}`}>
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                    <span>
+                      {lang === 'ar' ? 'نسبة استخدام الحد الائتماني' : 'Credit Limit Utilization'}
+                    </span>
+                    <span
+                      className={`font-extrabold tabular-nums ${
+                        isOverLimit
+                          ? 'text-rose-600'
+                          : isNearLimit
+                            ? 'text-amber-700'
+                            : 'text-[#059669]'
+                      }`}
+                    >
+                      {utilPct}%
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        isOverLimit
+                          ? 'bg-rose-500'
+                          : isNearLimit
+                            ? 'bg-amber-500'
+                            : 'bg-[#059669]'
+                      }`}
+                      style={{ width: `${utilPct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Record Repayment Bar */}
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">

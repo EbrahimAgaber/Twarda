@@ -197,6 +197,15 @@ export function calculateProfitMargin(
 }
 
 /**
+ * Clamps and normalizes a VIP client custom discount percentage (0 to 50%).
+ */
+export function sanitizeDiscountPercent(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.min(50, Math.round(num * 10) / 10);
+}
+
+/**
  * Precomputes a single lowercase diacritic-normalized search index string per product
  * so typing in search on low-end Android phones runs in <1ms without re-normalizing on every keystroke.
  */
@@ -356,6 +365,8 @@ export interface OrderCalculationResult {
   items: B2BOrderItem[];
   itemsSummary: string;
   subtotal: number;
+  discountPercent: number;
+  discountAmount: number;
   deliveryFee: number;
   vatAmount: number;
   grandTotal: number;
@@ -368,8 +379,10 @@ export interface OrderCalculationResult {
 export function calculateAuthoritativeOrder(
   entries: CartEntry[],
   catalog: WholesaleProduct[],
-  config: StoreConfig
+  config: StoreConfig,
+  options?: { discountPercent?: number }
 ): OrderCalculationResult {
+  const discountPercent = sanitizeDiscountPercent(options?.discountPercent);
   if (!Array.isArray(entries) || entries.length === 0) {
     return {
       valid: false,
@@ -378,6 +391,8 @@ export function calculateAuthoritativeOrder(
       items: [],
       itemsSummary: '',
       subtotal: 0,
+      discountPercent,
+      discountAmount: 0,
       deliveryFee: 0,
       vatAmount: 0,
       grandTotal: 0,
@@ -392,6 +407,8 @@ export function calculateAuthoritativeOrder(
       items: [],
       itemsSummary: '',
       subtotal: 0,
+      discountPercent,
+      discountAmount: 0,
       deliveryFee: 0,
       vatAmount: 0,
       grandTotal: 0,
@@ -411,6 +428,8 @@ export function calculateAuthoritativeOrder(
         items: [],
         itemsSummary: '',
         subtotal: 0,
+        discountPercent,
+        discountAmount: 0,
         deliveryFee: 0,
         vatAmount: 0,
         grandTotal: 0,
@@ -432,6 +451,8 @@ export function calculateAuthoritativeOrder(
         items: [],
         itemsSummary: '',
         subtotal: 0,
+        discountPercent,
+        discountAmount: 0,
         deliveryFee: 0,
         vatAmount: 0,
         grandTotal: 0,
@@ -446,6 +467,8 @@ export function calculateAuthoritativeOrder(
         items: [],
         itemsSummary: '',
         subtotal: 0,
+        discountPercent,
+        discountAmount: 0,
         deliveryFee: 0,
         vatAmount: 0,
         grandTotal: 0,
@@ -460,6 +483,8 @@ export function calculateAuthoritativeOrder(
         items: [],
         itemsSummary: '',
         subtotal: 0,
+        discountPercent,
+        discountAmount: 0,
         deliveryFee: 0,
         vatAmount: 0,
         grandTotal: 0,
@@ -474,6 +499,8 @@ export function calculateAuthoritativeOrder(
         items: [],
         itemsSummary: '',
         subtotal: 0,
+        discountPercent,
+        discountAmount: 0,
         deliveryFee: 0,
         vatAmount: 0,
         grandTotal: 0,
@@ -501,12 +528,16 @@ export function calculateAuthoritativeOrder(
     });
   }
 
+  const discountAmount =
+    discountPercent > 0 ? Math.round(subtotal * (discountPercent / 100) * 100) / 100 : 0;
+  const discountedSubtotal = Math.max(0, Math.round((subtotal - discountAmount) * 100) / 100);
+
   const deliveryFee =
-    config.freeDeliveryThreshold > 0 && subtotal >= config.freeDeliveryThreshold
+    config.freeDeliveryThreshold > 0 && discountedSubtotal >= config.freeDeliveryThreshold
       ? 0
       : Math.max(0, Number(config.deliveryFee) || 0);
 
-  const preVatTotal = Math.round((subtotal + deliveryFee) * 100) / 100;
+  const preVatTotal = Math.round((discountedSubtotal + deliveryFee) * 100) / 100;
   const vat = calculateVatBreakdown(
     preVatTotal,
     config.pricesIncludeVat,
@@ -524,6 +555,8 @@ export function calculateAuthoritativeOrder(
     items,
     itemsSummary,
     subtotal,
+    discountPercent,
+    discountAmount,
     deliveryFee,
     vatAmount: vat.vatAmount,
     grandTotal: vat.totalWithVat,
@@ -623,12 +656,17 @@ export function recalculateAdjustedOrder(
     };
   }
 
+  const discountPercent = sanitizeDiscountPercent(existing.discountPercent);
+  const discountAmount =
+    discountPercent > 0 ? Math.round(subtotal * (discountPercent / 100) * 100) / 100 : 0;
+  const discountedSubtotal = Math.max(0, Math.round((subtotal - discountAmount) * 100) / 100);
+
   const deliveryFee =
-    config.freeDeliveryThreshold > 0 && subtotal >= config.freeDeliveryThreshold
+    config.freeDeliveryThreshold > 0 && discountedSubtotal >= config.freeDeliveryThreshold
       ? 0
       : Math.max(0, Number(config.deliveryFee) || 0);
 
-  const preVatTotal = Math.round((subtotal + deliveryFee) * 100) / 100;
+  const preVatTotal = Math.round((discountedSubtotal + deliveryFee) * 100) / 100;
   const vat = calculateVatBreakdown(
     preVatTotal,
     config.pricesIncludeVat,
@@ -649,6 +687,7 @@ export function recalculateAdjustedOrder(
     items: updatedItems,
     itemsSummary,
     subtotal,
+    ...(discountPercent > 0 ? { discountPercent, discountAmount } : {}),
     deliveryFee,
     vatAmount: vat.vatAmount,
     grandTotal: vat.totalWithVat,
@@ -1286,6 +1325,52 @@ export function createWhatsAppConfirmUrl(whatsappNumber: string, message: string
   return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
 }
 
+/**
+ * Builds a shareable WhatsApp invoice summary addressed directly to the restaurant's phone.
+ */
+export function buildInvoiceWhatsAppMessage(
+  order: B2BOrder,
+  config: Pick<StoreConfig, 'storeNameAr' | 'storeNameEn' | 'vatNumber'>,
+  invoiceUrl: string,
+  lang: Lang = 'ar'
+): string {
+  const paymentLabels: Record<B2BOrder['paymentMethod'], { ar: string; en: string }> = {
+    cod: { ar: 'دفع عند الاستلام', en: 'Cash on Delivery' },
+    bank_transfer: { ar: 'تحويل بنكي', en: 'Bank Transfer' },
+    monthly_tab: { ar: 'آجل شهري معتمد', en: 'Approved Monthly Tab' },
+  };
+  const lines = order.items
+    .map(
+      (item) =>
+        `• ${item.quantity} ${lang === 'ar' ? item.unitLabelAr : item.unitLabelEn} — ${
+          lang === 'ar' ? item.nameAr : item.nameEn
+        }: ${item.lineTotal.toFixed(2)} ${lang === 'ar' ? 'ر.س' : 'SAR'}`
+    )
+    .join('\n');
+
+  const hasDiscount = Number(order.discountAmount || 0) > 0;
+  const hasVat = Number(order.vatAmount || 0) > 0;
+
+  if (lang === 'en') {
+    const discountLine = hasDiscount
+      ? `\nVIP Discount (${order.discountPercent || 0}%): -${Number(order.discountAmount).toFixed(2)} SAR`
+      : '';
+    const deliveryLine =
+      order.deliveryFee > 0 ? `\nDelivery: ${order.deliveryFee.toFixed(2)} SAR` : '';
+    const vatLine = hasVat ? `\nVAT: ${order.vatAmount.toFixed(2)} SAR` : '';
+    return `*${config.storeNameEn}* — Invoice #${order.orderNumber}\nRestaurant: ${order.restaurantName}\nDelivery Batch: ${order.cutoffBatchDate}\n\nItems:\n${lines}\n\nSubtotal: ${order.subtotal.toFixed(2)} SAR${discountLine}${deliveryLine}${vatLine}\n*Total Due: ${order.grandTotal.toFixed(2)} SAR*\nPayment: ${paymentLabels[order.paymentMethod].en}\n\nView & Print Invoice:\n${invoiceUrl}`;
+  }
+
+  const discountLineAr = hasDiscount
+    ? `\nخصم VIP (${order.discountPercent || 0}%): -${Number(order.discountAmount).toFixed(2)} ر.س`
+    : '';
+  const deliveryLineAr =
+    order.deliveryFee > 0 ? `\nرسوم التوصيل: ${order.deliveryFee.toFixed(2)} ر.س` : '';
+  const vatLineAr = hasVat ? `\nضريبة القيمة المضافة: ${order.vatAmount.toFixed(2)} ر.س` : '';
+
+  return `*${config.storeNameAr}* — فاتورة توريد *#${order.orderNumber}*\nالمطعم: ${order.restaurantName}\nدفعة التوصيل: ${order.cutoffBatchDate}\n\nالأصناف:\n${lines}\n\nمجموع الأصناف: ${order.subtotal.toFixed(2)} ر.س${discountLineAr}${deliveryLineAr}${vatLineAr}\n*الإجمالي المستحق: ${order.grandTotal.toFixed(2)} ر.س*\nطريقة الدفع: ${paymentLabels[order.paymentMethod].ar}\n\nعرض وطباعة الفاتورة:\n${invoiceUrl}`;
+}
+
 export const CATALOG_PAGE_SIZE = 36;
 
 export function formatSAR(amount: number, lang: Lang = 'ar'): string {
@@ -1449,4 +1534,397 @@ export function findDuplicateProducts(
     extraDuplicateIds,
     allDuplicateMemberIds,
   };
+}
+
+export type BulkPriceRounding = 'integer' | 'half' | 'decimal';
+
+export interface BulkPriceChangePreview {
+  productId: string;
+  sku: string;
+  nameAr: string;
+  nameEn: string;
+  oldPrice: number;
+  newPrice: number;
+}
+
+/**
+ * Pure helper to calculate percentage price adjustments across a category or full catalog.
+ * Clamps percentDelta to [-50, 100] and enforces a minimum selling price of 0.5 SAR.
+ */
+export function computeBulkPriceChanges(
+  products: WholesaleProduct[],
+  options: {
+    category: string; // 'all' or category id
+    percentDelta: number;
+    rounding: BulkPriceRounding;
+  }
+): BulkPriceChangePreview[] {
+  const { category, rounding } = options;
+  const rawPct = Number(options.percentDelta);
+  if (!Number.isFinite(rawPct) || rawPct === 0) return [];
+  const clampedPct = Math.max(-50, Math.min(100, rawPct));
+  const multiplier = 1 + clampedPct / 100;
+
+  const roundValue = (val: number): number => {
+    const safe = Math.max(0.5, val);
+    if (rounding === 'integer') return Math.max(0.5, Math.round(safe));
+    if (rounding === 'half') return Math.max(0.5, Math.round(safe * 2) / 2);
+    return Math.max(0.5, Math.round(safe * 100) / 100);
+  };
+
+  const results: BulkPriceChangePreview[] = [];
+  for (const p of products) {
+    if (category !== 'all' && p.category !== category) continue;
+    const oldPrice = Number(p.price) || 0;
+    if (oldPrice <= 0) continue;
+    const newPrice = roundValue(oldPrice * multiplier);
+    if (Math.abs(newPrice - oldPrice) < 0.001) continue;
+    results.push({
+      productId: p.id,
+      sku: p.sku,
+      nameAr: p.nameAr,
+      nameEn: p.nameEn,
+      oldPrice,
+      newPrice,
+    });
+  }
+  return results;
+}
+
+export interface BatchMarketProfitSummary {
+  totalMarketSpend: number;
+  totalBatchRevenue: number;
+  knownCostRevenue: number;
+  estimatedProfit: number;
+  marginPercent: number | null;
+  pricedSkuCount: number;
+  totalSkuCount: number;
+}
+
+/**
+ * Pure helper to calculate 4 AM market purchase spend, batch revenue, estimated profit,
+ * and margin % for a Morning Batch picking sheet.
+ * Uses actual entered unit costs first, falling back to catalog costPrice when present.
+ */
+export function computeBatchMarketProfit(
+  items: MorningBatchItem[],
+  actualUnitCosts: Record<string, string | number | undefined>,
+  catalogCostByProductId: Record<string, number | undefined> = {}
+): BatchMarketProfitSummary {
+  let totalMarketSpend = 0;
+  let totalBatchRevenue = 0;
+  let knownCostRevenue = 0;
+  let pricedSkuCount = 0;
+
+  for (const item of items) {
+    const qty = Number(item.totalQuantity) || 0;
+    const revenue = Number(item.totalValue) || 0;
+    totalBatchRevenue = Math.round((totalBatchRevenue + revenue) * 100) / 100;
+
+    const rawActual = actualUnitCosts[item.productId];
+    let unitCost: number | undefined;
+    if (rawActual !== undefined && rawActual !== null && String(rawActual).trim() !== '') {
+      const parsed = Number(normalizeArabicDigits(String(rawActual)));
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        unitCost = parsed;
+      }
+    }
+    if (unitCost === undefined) {
+      const catCost = catalogCostByProductId[item.productId];
+      if (typeof catCost === 'number' && Number.isFinite(catCost) && catCost >= 0) {
+        unitCost = catCost;
+      }
+    }
+
+    if (unitCost !== undefined && qty > 0) {
+      totalMarketSpend = Math.round((totalMarketSpend + unitCost * qty) * 100) / 100;
+      knownCostRevenue = Math.round((knownCostRevenue + revenue) * 100) / 100;
+      pricedSkuCount += 1;
+    }
+  }
+
+  const estimatedProfit = Math.round((knownCostRevenue - totalMarketSpend) * 100) / 100;
+  const marginPercent =
+    pricedSkuCount > 0 && knownCostRevenue > 0
+      ? Math.round((estimatedProfit / knownCostRevenue) * 1000) / 10
+      : null;
+
+  return {
+    totalMarketSpend,
+    totalBatchRevenue,
+    knownCostRevenue,
+    estimatedProfit,
+    marginPercent,
+    pricedSkuCount,
+    totalSkuCount: items.length,
+  };
+}
+
+/**
+ * Validates that a driver portal PIN is strictly 4 to 6 Western digits (after Arabic digit normalization).
+ */
+export function isValidDriverPin(pin: string): boolean {
+  const normalized = normalizeArabicDigits(String(pin ?? '')).trim();
+  return /^\d{4,6}$/.test(normalized);
+}
+
+/**
+ * Checks whether a URL points to a local or private AI Studio dev host
+ * that external restaurant customers cannot safely scan and open.
+ */
+export function isDevOrLocalUrl(rawUrl?: string | null): boolean {
+  const val = (rawUrl || '').trim();
+  if (!val) return false;
+  try {
+    const u = new URL(val);
+    const host = u.hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host.startsWith('ais-dev-') ||
+      host.endsWith('.local')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the canonical public base URL (no trailing slash) for QR codes,
+ * VIP client links, invoice share URLs, and WhatsApp reminders.
+ * Prefers configured `config.publicStoreUrl` (valid http/https) over runtime origin.
+ */
+export function resolvePublicBaseUrl(
+  config?: Pick<StoreConfig, 'publicStoreUrl'> | null,
+  fallbackOrigin?: string
+): string {
+  const configured = (config?.publicStoreUrl || '').trim();
+  if (configured) {
+    try {
+      const candidate = /^https?:\/\//i.test(configured) ? configured : `https://${configured}`;
+      const u = new URL(candidate);
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        const cleanPath = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '');
+        return `${u.origin}${cleanPath}`;
+      }
+    } catch {
+      // Fall through to fallback origin
+    }
+  }
+  const runtime =
+    fallbackOrigin ??
+    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
+  return runtime.replace(/\/+$/, '') || 'https://tawrida.sa';
+}
+
+export type QrTargetMode = 'storefront' | 'category' | 'vip' | 'custom';
+
+/**
+ * Builds the exact URL encoded inside a printed Tawrida QR code.
+ */
+export function buildStoreQrUrl(params: {
+  baseUrl: string;
+  mode: QrTargetMode;
+  categoryId?: string;
+  vipToken?: string;
+  customUrl?: string;
+}): string {
+  const cleanBase = params.baseUrl.replace(/\/+$/, '') || 'https://tawrida.sa';
+  if (params.mode === 'custom') {
+    const raw = (params.customUrl || '').trim();
+    if (!raw) return `${cleanBase}/`;
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (raw.startsWith('/')) return `${cleanBase}${raw}`;
+    return `https://${raw}`;
+  }
+  if (params.mode === 'vip' && params.vipToken?.trim()) {
+    return `${cleanBase}/?vip=${encodeURIComponent(params.vipToken.trim())}`;
+  }
+  if (params.mode === 'category' && params.categoryId?.trim()) {
+    return `${cleanBase}/?category=${encodeURIComponent(params.categoryId.trim())}`;
+  }
+  return `${cleanBase}/`;
+}
+
+/**
+ * Returns up to `maxItems` dynamic category labels from the store configuration
+ * for printed A4 QR posters (so custom owner categories always stay in sync).
+ */
+export function getPosterCategoryLabels(
+  config?: Pick<StoreConfig, 'customCategories'> | null,
+  maxItems = 6
+): Array<{ id: string; ar: string; en: string }> {
+  return getAllCategories(config)
+    .slice(0, Math.max(1, maxItems))
+    .map((cat) => ({ id: cat.id, ar: cat.ar, en: cat.en }));
+}
+
+/**
+ * Flags products whose image URL is empty, whitespace-only, or malformed.
+ */
+export function isMissingProductImageUrl(imageUrl?: string | null): boolean {
+  const raw = (imageUrl || '').trim();
+  if (!raw) return true;
+  if (raw.startsWith('/') || raw.startsWith('data:image/')) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol !== 'https:' && u.protocol !== 'http:';
+  } catch {
+    return true;
+  }
+}
+
+export interface AdminOrderAttentionCounts {
+  newOrders: number;
+  openClaims: number;
+  pendingReceipts: number;
+  totalAttention: number;
+}
+
+/**
+ * Computes actionable owner attention counts across orders so the Orders tab
+ * badge and quick filter chips stay 100% consistent.
+ */
+export function getAdminOrderAttentionCounts(
+  orders: B2BOrder[]
+): AdminOrderAttentionCounts {
+  let newOrders = 0;
+  let openClaims = 0;
+  let pendingReceipts = 0;
+  for (const o of orders) {
+    if (o.status === 'new') newOrders += 1;
+    if (o.deliveryClaim?.status === 'open') openClaims += 1;
+    if (
+      o.status !== 'cancelled' &&
+      o.paymentMethod === 'bank_transfer' &&
+      o.paymentStatus === 'unpaid' &&
+      Boolean(o.bankReceiptUrl)
+    ) {
+      pendingReceipts += 1;
+    }
+  }
+  return {
+    newOrders,
+    openClaims,
+    pendingReceipts,
+    totalAttention: newOrders + openClaims + pendingReceipts,
+  };
+}
+
+/**
+ * Generates a 1-tap WhatsApp "Arriving in ~10 minutes" alert to the restaurant kitchen.
+ * Returns null if the order does not have a valid phone number.
+ */
+export function buildDriverArrivingWhatsAppUrl(
+  order: Pick<
+    B2BOrder,
+    'contactPhone' | 'restaurantName' | 'orderNumber' | 'paymentMethod' | 'paymentStatus' | 'grandTotal'
+  >,
+  config: Pick<StoreConfig, 'storeNameAr' | 'storeNameEn'>,
+  lang: Lang = 'ar',
+  etaMinutes: number = 10
+): string | null {
+  const cleanPhone = normalizePhoneKey(order.contactPhone);
+  if (!cleanPhone || cleanPhone.length < 9) return null;
+  const mins = Math.max(1, Math.min(120, Math.round(etaMinutes)));
+  const codAr =
+    order.paymentMethod === 'cod' && order.paymentStatus !== 'paid'
+      ? `\nيرجى تجهيز مبلغ الدفع عند الاستلام: *${order.grandTotal.toFixed(2)} ر.س*`
+      : '';
+  const codEn =
+    order.paymentMethod === 'cod' && order.paymentStatus !== 'paid'
+      ? `\nPlease have cash/card ready: *${order.grandTotal.toFixed(2)} SAR*`
+      : '';
+  const text =
+    lang === 'en'
+      ? `Hello ${order.restaurantName}, your *${config.storeNameEn}* driver is arriving in about *${mins} minutes* with order *#${order.orderNumber}*. Please be ready at the receiving entrance.${codEn}`
+      : `السلام عليكم *${order.restaurantName}*، مندوب *${config.storeNameAr}* سيصل إليكم خلال *${mins} دقائق* تقريباً لتسليم طلب رقم *#${order.orderNumber}*. يرجى التواجد عند باب الاستلام.${codAr}`;
+  return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
+}
+
+export interface DailyMarketDealItem {
+  product: WholesaleProduct;
+  kind: 'sale' | 'bulk' | 'featured';
+  discountPercent: number;
+  basePrice: number;
+  displayPrice: number;
+  minBulkQty?: number;
+}
+
+/**
+ * Selects real, in-stock daily market highlights without fabricating discounts:
+ * 1) Active products with salePrice < price (ranked by highest % off)
+ * 2) If none are discounted, active products with valid bulk volume tiers
+ * 3) If none have bulk tiers, active featured products
+ */
+export function getDailyMarketDeals(
+  products: WholesaleProduct[],
+  maxItems: number = 10
+): DailyMarketDealItem[] {
+  const limit = Math.max(1, Math.floor(maxItems));
+  const eligible = products.filter(
+    (p) => p.active && p.inStock && p.stockQuantity > 0 && p.price > 0
+  );
+
+  const saleDeals: DailyMarketDealItem[] = [];
+  const bulkDeals: DailyMarketDealItem[] = [];
+  const featuredDeals: DailyMarketDealItem[] = [];
+
+  for (const product of eligible) {
+    if (
+      typeof product.salePrice === 'number' &&
+      product.salePrice > 0 &&
+      product.salePrice < product.price
+    ) {
+      const pct = Math.max(
+        1,
+        Math.round(((product.price - product.salePrice) / product.price) * 100)
+      );
+      saleDeals.push({
+        product,
+        kind: 'sale',
+        discountPercent: pct,
+        basePrice: product.price,
+        displayPrice: product.salePrice,
+      });
+      continue;
+    }
+
+    const tiers = sanitizeBulkTiers(product.bulkTiers);
+    if (tiers.length > 0 && tiers[0].unitPrice < product.price) {
+      const bestTier = tiers.reduce((best, t) =>
+        t.unitPrice < best.unitPrice ? t : best
+      );
+      const pct = Math.max(
+        1,
+        Math.round(((product.price - bestTier.unitPrice) / product.price) * 100)
+      );
+      bulkDeals.push({
+        product,
+        kind: 'bulk',
+        discountPercent: pct,
+        basePrice: product.price,
+        displayPrice: bestTier.unitPrice,
+        minBulkQty: bestTier.minQty,
+      });
+      continue;
+    }
+
+    if (product.featured) {
+      featuredDeals.push({
+        product,
+        kind: 'featured',
+        discountPercent: 0,
+        basePrice: product.price,
+        displayPrice: product.price,
+      });
+    }
+  }
+
+  saleDeals.sort((a, b) => b.discountPercent - a.discountPercent);
+  bulkDeals.sort((a, b) => b.discountPercent - a.discountPercent);
+
+  const combined = [...saleDeals, ...bulkDeals, ...featuredDeals];
+  return combined.slice(0, limit);
 }

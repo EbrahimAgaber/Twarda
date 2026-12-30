@@ -2,14 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { Clock, Truck, AlertCircle } from 'lucide-react';
 import type { Lang, StoreConfig } from '../../types/tawrida';
 import { evaluateCutoffStatus } from '../../utils/tawridaLogic';
+import { formatTime12h } from '../../utils/tawridaLogic';
+import { getShopperCopy, type ShopperLang } from '../../utils/shopperI18n';
 
 interface CutoffBannerProps {
   config: StoreConfig;
   lang: Lang;
+  shopperLang?: ShopperLang;
 }
 
-export const CutoffBanner: React.FC<CutoffBannerProps> = ({ config, lang }) => {
+export const CutoffBanner: React.FC<CutoffBannerProps> = ({ config, lang, shopperLang }) => {
   const [now, setNow] = useState(() => new Date());
+  const activeLang: ShopperLang = shopperLang || lang;
+  const copy = getShopperCopy(activeLang);
+  const isArabic = activeLang === 'ar';
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 60_000);
@@ -19,31 +25,41 @@ export const CutoffBanner: React.FC<CutoffBannerProps> = ({ config, lang }) => {
   const status = evaluateCutoffStatus(config, now);
 
   if (!config.isAcceptingOrders) {
+    const closedText =
+      activeLang === 'ar'
+        ? config.closedMessageAr || copy.storePausedFallback
+        : activeLang === 'en'
+          ? config.closedMessageEn || copy.storePausedFallback
+          : copy.storePausedFallback;
     return (
       <div className="bg-amber-500 text-[#0F2942] px-4 py-2 text-xs sm:text-sm font-bold no-print">
         <div className="max-w-7xl mx-auto flex items-center justify-center gap-2 text-center">
           <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>
-            {lang === 'ar'
-              ? config.closedMessageAr || 'المتجر مغلق مؤقتاً لاستقبال الطلبات'
-              : config.closedMessageEn || 'Store is temporarily paused for new orders'}
-          </span>
+          <span>{closedText}</span>
         </div>
       </div>
     );
   }
 
-  const noticeText = lang === 'ar' ? config.bannerNoticeAr : config.bannerNoticeEn;
+  const cutoffFormatted = formatTime12h(config.cutoffTime);
+  const cutoffTime = isArabic ? cutoffFormatted.ar : cutoffFormatted.en;
   const hrs = Math.floor(status.minutesUntilCutoff / 60);
   const mins = status.minutesUntilCutoff % 60;
+  const deliveryTime = isArabic
+    ? status.deliveryTimeFormattedAr
+    : status.deliveryTimeFormattedEn;
+
+  const scheduleFallback = copy.cutoffScheduleLine(cutoffTime, deliveryTime);
+  const noticeText =
+    activeLang === 'ar'
+      ? config.bannerNoticeAr || scheduleFallback
+      : activeLang === 'en'
+        ? config.bannerNoticeEn || scheduleFallback
+        : scheduleFallback;
 
   const remainingLabel = status.isBeforeCutoff
-    ? lang === 'ar'
-      ? `متبقي ${hrs} س ${mins} د — توصيل غداً ${status.deliveryTimeFormattedAr}`
-      : `${hrs}h ${mins}m left — Tomorrow ${status.deliveryTimeFormattedEn}`
-    : lang === 'ar'
-      ? `انتهى موعد اليوم — التوصيل ${status.targetDeliveryDate} الساعة ${status.deliveryTimeFormattedAr}`
-      : `Cutoff passed — Next run ${status.targetDeliveryDate} at ${status.deliveryTimeFormattedEn}`;
+    ? copy.cutoffBeforeLabel(hrs, mins, deliveryTime)
+    : copy.cutoffAfterLabel(status.targetDeliveryDate, deliveryTime);
 
   return (
     <div

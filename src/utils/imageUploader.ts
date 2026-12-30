@@ -146,3 +146,19 @@ export async function uploadImageToServer(
 
   return compressedDataUrl;
 }
+
+/**
+ * Compresses an image file directly to a lightweight JPEG/WebP data URL without
+ * calling the admin-only `/api/upload/image` endpoint. Used by customer bank receipt
+ * uploads and the standalone PIN-protected driver portal.
+ */
+export async function compressImageToUploadDataUrl(
+  file: File,
+  options?: { maxWidth?: number; maxHeight?: number; quality?: number }
+): Promise<string> {
+  const maxWidth = options?.maxWidth ?? 960;
+  const maxHeight = options?.maxHeight ?? 960;
+  const quality = options?.quality ?? 0.78;
+  return compressImageFile(file, maxWidth, maxHeight, quality);
+}
+

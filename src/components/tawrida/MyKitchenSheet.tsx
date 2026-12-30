@@ -14,18 +14,41 @@ import {
   ArrowLeft,
   ArrowRight,
   RotateCcw,
+  BookmarkPlus,
+  CalendarDays,
+  Trash2,
+  Volume2,
 } from 'lucide-react';
 import type {
   CartEntry,
   KitchenItemTier,
   KitchenSheetEntry,
   Lang,
+  TemplateDayTag,
+  WeeklyOrderTemplate,
 } from '../../types/tawrida';
-import { formatSAR, getEffectivePrice } from '../../utils/tawridaLogic';
+import { getEffectivePrice } from '../../utils/tawridaLogic';
+import {
+  formatSpokenProduct,
+  isSpeechSynthesisSupported,
+  speakText,
+} from '../../utils/voiceAssist';
+import {
+  formatShopperPrice,
+  getShopperCopy,
+  getShopperLangMeta,
+  type ShopperLang,
+} from '../../utils/shopperI18n';
+import {
+  getLocalizedPackSpec,
+  getLocalizedProductName,
+  getLocalizedUnitLabel,
+} from '../../utils/productI18n';
 import type { RepeatableOrderSummary } from './RepeatLastOrderBar';
 
 interface MyKitchenSheetProps {
   lang: Lang;
+  shopperLang?: ShopperLang;
   entries: KitchenSheetEntry[];
   restaurantName?: string;
   totalOrders: number;
@@ -34,6 +57,10 @@ interface MyKitchenSheetProps {
   cartSubtotal: number;
   savedPhone: string;
   lastOrder: RepeatableOrderSummary | null;
+  templates?: WeeklyOrderTemplate[];
+  currentCart?: CartEntry[];
+  onSaveTemplate?: (payload: { name: string; dayTag: TemplateDayTag; items: CartEntry[] }) => void;
+  onDeleteTemplate?: (templateId: string) => void;
   onFillEntries: (entries: CartEntry[]) => void;
   onAddProduct: (productId: string, initialQty?: number) => void;
   onChangeQty: (productId: string, nextQty: number) => void;
@@ -74,8 +101,38 @@ const TIER_META: Record<
   },
 };
 
+const DAY_TAGS: Array<{ id: TemplateDayTag; ar: string; en: string }> = [
+  { id: 'any', ar: 'أي يوم', en: 'Any Day' },
+  { id: 'sun', ar: 'الأحد', en: 'Sun' },
+  { id: 'mon', ar: 'الإثنين', en: 'Mon' },
+  { id: 'tue', ar: 'الثلاثاء', en: 'Tue' },
+  { id: 'wed', ar: 'الأربعاء', en: 'Wed' },
+  { id: 'thu', ar: 'الخميس', en: 'Thu' },
+  { id: 'fri', ar: 'الجمعة', en: 'Fri' },
+  { id: 'sat', ar: 'السبت', en: 'Sat' },
+];
+
+function getRiyadhTodayTag(): TemplateDayTag {
+  try {
+    const wd = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Riyadh',
+      weekday: 'short',
+    })
+      .format(new Date())
+      .toLowerCase()
+      .slice(0, 3);
+    if (['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].includes(wd)) {
+      return wd as TemplateDayTag;
+    }
+  } catch {
+    // ignore
+  }
+  return 'any';
+}
+
 export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
   lang,
+  shopperLang,
   entries,
   restaurantName,
   totalOrders,
@@ -84,6 +141,10 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
   cartSubtotal,
   savedPhone,
   lastOrder,
+  templates = [],
+  currentCart = [],
+  onSaveTemplate,
+  onDeleteTemplate,
   onFillEntries,
   onAddProduct,
   onChangeQty,
@@ -97,9 +158,25 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
   const [phoneInput, setPhoneInput] = useState(savedPhone || '');
   const [searching, setSearching] = useState(false);
   const [lookupFeedback, setLookupFeedback] = useState('');
-  const [filledFeedback, setFilledFeedback] = useState<'daily' | 'all' | 'repeat' | null>(null);
+  const [filledFeedback, setFilledFeedback] = useState<'daily' | 'all' | 'repeat' | string | null>(null);
+  const [showSaveTemplateForm, setShowSaveTemplateForm] = useState(false);
+  const [templateName, setTemplateName] = useState('');
+  const [templateDayTag, setTemplateDayTag] = useState<TemplateDayTag>('any');
 
-  const DirArrow = lang === 'ar' ? ArrowLeft : ArrowRight;
+  const todayTag = useMemo(() => getRiyadhTodayTag(), []);
+  const sortedTemplates = useMemo(() => {
+    return [...templates].sort((a, b) => {
+      const aToday = a.dayTag === todayTag ? 0 : 1;
+      const bToday = b.dayTag === todayTag ? 0 : 1;
+      if (aToday !== bToday) return aToday - bToday;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+  }, [templates, todayTag]);
+
+  const activeLang: ShopperLang = shopperLang || lang;
+  const activeMeta = getShopperLangMeta(activeLang);
+  const copy = getShopperCopy(activeLang);
+  const DirArrow = activeMeta.dir === 'rtl' ? ArrowLeft : ArrowRight;
 
   const { dailyEntries, regularEntries, occasionalEntries, hasFrequencyTiers, inStockEntries } =
     useMemo(() => {
@@ -124,9 +201,171 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
     [dailyEntries]
   );
 
-  const triggerFillFeedback = (mode: 'daily' | 'all' | 'repeat') => {
+  const triggerFillFeedback = (mode: string) => {
     setFilledFeedback(mode);
     window.setTimeout(() => setFilledFeedback((prev) => (prev === mode ? null : prev)), 2200);
+  };
+
+  const handleCreateTemplate = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveTemplate) return;
+    const cleanName = templateName.trim();
+    if (!cleanName) return;
+    const sourceItems: CartEntry[] =
+      currentCart.length > 0
+        ? currentCart
+        : inStockEntries.map((entry) => ({
+            productId: entry.product.id,
+            quantity: Math.min(
+              entry.product.stockQuantity,
+              Math.max(entry.product.moq || 1, entry.defaultQty)
+            ),
+          }));
+    if (sourceItems.length === 0) return;
+    onSaveTemplate({ name: cleanName, dayTag: templateDayTag, items: sourceItems });
+    setTemplateName('');
+    setTemplateDayTag('any');
+    setShowSaveTemplateForm(false);
+    triggerFillFeedback('saved-tpl');
+  };
+
+  const renderTemplatesStrip = () => {
+    if (!onSaveTemplate && sortedTemplates.length === 0) return null;
+    const canSaveNow = currentCart.length > 0 || inStockEntries.length > 0;
+    if (sortedTemplates.length === 0 && !canSaveNow) return null;
+
+    return (
+      <div
+        className="pt-3 border-t border-slate-100 space-y-2.5"
+        data-testid="weekly-templates-section"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-extrabold text-[#0F2942] inline-flex items-center gap-1.5">
+            <CalendarDays className="w-3.5 h-3.5 text-[#059669]" />
+            <span>{copy.templatesTitle(sortedTemplates.length)}</span>
+          </span>
+          {onSaveTemplate && canSaveNow && (
+            <button
+              type="button"
+              onClick={() => setShowSaveTemplateForm((prev) => !prev)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold cursor-pointer"
+              data-testid="open-save-template-btn"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5 text-[#059669]" />
+              <span>
+                {currentCart.length > 0
+                  ? copy.saveCartAsTemplate(currentCart.length)
+                  : copy.saveListAsTemplate}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {showSaveTemplateForm && (
+          <form
+            onSubmit={handleCreateTemplate}
+            className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200"
+            data-testid="save-template-form"
+          >
+            <input
+              type="text"
+              required
+              value={templateName}
+              onChange={(e) => setTemplateName(e.target.value)}
+              placeholder={copy.templateNamePlaceholder}
+              className="flex-1 min-w-[160px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold"
+              data-testid="template-name-input"
+            />
+            <select
+              value={templateDayTag}
+              onChange={(e) => setTemplateDayTag(e.target.value as TemplateDayTag)}
+              className="px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold"
+              data-testid="template-day-select"
+            >
+              {DAY_TAGS.map((day) => (
+                <option key={day.id} value={day.id}>
+                  {copy.dayLabels[day.id]}
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              className="px-3.5 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold cursor-pointer"
+              data-testid="template-save-submit-btn"
+            >
+              {copy.saveBtn}
+            </button>
+          </form>
+        )}
+
+        {filledFeedback === 'saved-tpl' && (
+          <p className="text-[11px] font-bold text-[#059669]">
+            {copy.templateSavedMsg}
+          </p>
+        )}
+
+        {sortedTemplates.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {sortedTemplates.map((tpl) => {
+              const isToday = tpl.dayTag === todayTag;
+              const loaded = filledFeedback === `tpl-${tpl.id}`;
+              return (
+                <div
+                  key={tpl.id}
+                  className={`inline-flex items-center rounded-xl border overflow-hidden ${
+                    isToday
+                      ? 'border-amber-400 bg-amber-50'
+                      : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onFillEntries(tpl.items);
+                      triggerFillFeedback(`tpl-${tpl.id}`);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0F2942] hover:bg-emerald-50 cursor-pointer"
+                    data-testid={`load-template-${tpl.id}`}
+                  >
+                    {loaded ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#059669]" />
+                    ) : (
+                      <Zap className={`w-3.5 h-3.5 ${isToday ? 'text-amber-600' : 'text-[#059669]'}`} />
+                    )}
+                    <span>{tpl.name}</span>
+                    {tpl.dayTag !== 'any' && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                          isToday
+                            ? 'bg-amber-200 text-amber-900'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {isToday ? copy.todayBadge : copy.dayLabels[tpl.dayTag]}
+                      </span>
+                    )}
+                    <span className="text-[10px] text-slate-500 tabular-nums">
+                      ({tpl.items.length})
+                    </span>
+                  </button>
+                  {onDeleteTemplate && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteTemplate(tpl.id)}
+                      className="px-2 py-2 border-s border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      aria-label={copy.deleteTemplateAria}
+                      data-testid={`delete-template-${tpl.id}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
   };
 
   const handleFillDaily = () => {
@@ -167,16 +406,10 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
     try {
       const res = await onLookupByPhone(phoneInput.trim());
       if (!res.foundList && !res.foundOrder) {
-        setLookupFeedback(
-          lang === 'ar'
-            ? 'لم نجد قائمة أو طلب سابق لهذا الرقم بعد — يمكنك لصق قائمة الواتساب مباشرة.'
-            : 'No saved list or prior order for this phone yet — paste your WhatsApp list instead.'
-        );
+        setLookupFeedback(copy.noListFound);
       }
     } catch {
-      setLookupFeedback(
-        lang === 'ar' ? 'تعذر البحث الآن، حاول مجدداً.' : 'Could not look up right now.'
-      );
+      setLookupFeedback(copy.lookupFailed);
     } finally {
       setSearching(false);
     }
@@ -198,14 +431,10 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-extrabold text-[#0F2942]">
-                {lang === 'ar'
-                  ? 'اطلب قائمة مطعمك كاملة في 3 نقرات'
-                  : 'Order Your Whole Kitchen List in 3 Clicks'}
+                {copy.kitchenHubTitle}
               </h2>
               <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                {lang === 'ar'
-                  ? 'الصق قائمتك من الواتساب لنطابقها تلقائياً، أو أدخل رقم جوال مطعمك لاسترجاع قائمتك المخصصة، أو اضغط النجمة ⭐ على أصنافك.'
-                  : 'Paste your WhatsApp list for instant matching, enter your phone to pull up your custom sheet, or star ⭐ your staples below.'}
+                {copy.kitchenHubDesc}
               </p>
             </div>
           </div>
@@ -213,22 +442,45 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
           <button
             type="button"
             onClick={onOpenPasteModal}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-extrabold cursor-pointer min-h-[44px] shrink-0"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-extrabold cursor-pointer min-h-[48px] shrink-0"
             data-testid="open-paste-whatsapp-btn"
           >
-            <ClipboardPaste className="w-4 h-4" />
+            <ClipboardPaste className="w-5 h-5" />
             <span>
-              {lang === 'ar' ? 'الصق قائمة الواتساب' : 'Paste WhatsApp List'}
+              {copy.pasteWhatsapp}
             </span>
           </button>
         </div>
 
+        {lastOrder && (
+          <button
+            type="button"
+            onClick={handleRepeatLast}
+            className="w-full p-3.5 rounded-xl bg-amber-50 hover:bg-amber-100/80 border-2 border-amber-300 flex items-center justify-between gap-3 cursor-pointer min-h-[58px] transition-colors text-start"
+            data-testid="repeat-last-order-hero-btn"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-11 h-11 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                <RotateCcw className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <span className="block text-sm sm:text-base font-extrabold text-[#0F2942]">
+                  {copy.repeatLastHero}
+                </span>
+                <span className="block text-xs font-bold text-slate-600 tabular-nums">
+                  {copy.itemsCountLabel(lastOrder.items.length)} ·{' '}
+                  {formatShopperPrice(lastOrder.grandTotal, activeLang)}
+                </span>
+              </div>
+            </div>
+            <DirArrow className="w-5 h-5 text-[#0F2942] shrink-0" />
+          </button>
+        )}
+
         {/* Unified Phone Lookup Bar (loads both Kitchen Frequency Sheet & Last Order) */}
         <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <span className="text-xs font-bold text-slate-600">
-            {lang === 'ar'
-              ? 'عميل مسجّل أو طلبت من قبل؟ أدخل رقم الجوال:'
-              : 'Returning restaurant? Enter your phone:'}
+            {copy.returningPhonePrompt}
           </span>
           <form onSubmit={handlePhoneSubmit} className="flex items-center gap-2 w-full sm:w-auto">
             <div className="relative flex-1 sm:w-52">
@@ -244,7 +496,7 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
                 }}
                 placeholder="05XXXXXXXX"
                 className="w-full ps-9 pe-3 py-2 rounded-xl border border-slate-300 bg-[#F8FAFC] focus:bg-white text-sm font-medium text-[#0F172A] tabular-nums min-h-[42px]"
-                aria-label={lang === 'ar' ? 'رقم جوال المطعم' : 'Restaurant phone'}
+                aria-label={copy.contactPhoneLabel}
                 data-testid="kitchen-phone-lookup-input"
               />
             </div>
@@ -254,13 +506,7 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
               className="px-4 py-2 rounded-xl bg-[#0F2942] hover:bg-[#173A5C] disabled:opacity-60 text-white text-xs sm:text-sm font-bold cursor-pointer shrink-0 min-h-[42px]"
               data-testid="kitchen-phone-lookup-btn"
             >
-              {searching
-                ? lang === 'ar'
-                  ? 'جاري...'
-                  : 'Loading...'
-                : lang === 'ar'
-                  ? 'استرجاع قائمتي'
-                  : 'Load My List'}
+              {searching ? copy.loadingShort : copy.loadMyList}
             </button>
           </form>
         </div>
@@ -268,6 +514,8 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
         {lookupFeedback && (
           <p className="text-xs font-semibold text-amber-700">{lookupFeedback}</p>
         )}
+
+        {renderTemplatesStrip()}
       </section>
     );
   }
@@ -279,7 +527,9 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
     const { product } = entry;
     const outOfStock = !product.inStock || product.stockQuantity <= 0;
     const qtyInCart = cartMap[product.id] || 0;
-    const unitLabel = lang === 'ar' ? product.unitLabelAr : product.unitLabelEn;
+    const unitLabel = getLocalizedUnitLabel(product, activeLang);
+    const productTitle = getLocalizedProductName(product, activeLang);
+    const packSpec = getLocalizedPackSpec(product, activeLang);
     const unitPrice = getEffectivePrice(product, Math.max(1, qtyInCart || entry.defaultQty));
 
     return (
@@ -295,26 +545,46 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
         data-testid={`kitchen-sheet-row-${product.sku}`}
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <img
-            src={product.imageUrl || '/images/catalog/fresh-vegetables.jpg'}
-            alt={lang === 'ar' ? product.nameAr : product.nameEn}
-            loading="lazy"
-            decoding="async"
-            width={40}
-            height={40}
-            onError={(e) => {
-              const img = e.currentTarget;
-              if (!img.dataset.fallbackApplied) {
-                img.dataset.fallbackApplied = '1';
-                img.src = '/images/catalog/fresh-vegetables.jpg';
-              }
-            }}
-            className="w-10 h-10 rounded-lg object-cover bg-slate-100 shrink-0"
-          />
+          <button
+            type="button"
+            disabled={outOfStock}
+            onClick={() =>
+              qtyInCart > 0
+                ? onChangeQty(product.id, Math.min(product.stockQuantity, qtyInCart + 1))
+                : onAddProduct(
+                    product.id,
+                    Math.min(product.stockQuantity, Math.max(product.moq || 1, entry.defaultQty))
+                  )
+            }
+            className="relative w-12 h-12 rounded-xl overflow-hidden bg-slate-100 shrink-0 cursor-pointer disabled:cursor-default"
+            aria-label={`${copy.addBtn} ${productTitle}`}
+          >
+            <img
+              src={product.imageUrl || '/images/catalog/fresh-vegetables.jpg'}
+              alt={productTitle}
+              loading="lazy"
+              decoding="async"
+              width={48}
+              height={48}
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (!img.dataset.fallbackApplied) {
+                  img.dataset.fallbackApplied = '1';
+                  img.src = '/images/catalog/fresh-vegetables.jpg';
+                }
+              }}
+              className="w-full h-full object-cover"
+            />
+            {qtyInCart > 0 && !outOfStock && (
+              <span className="absolute bottom-0.5 end-0.5 px-1 rounded bg-[#059669] text-white text-[10px] font-extrabold tabular-nums border border-white">
+                ×{qtyInCart}
+              </span>
+            )}
+          </button>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <p className="text-xs sm:text-sm font-extrabold text-[#0F172A] truncate">
-                {lang === 'ar' ? product.nameAr : product.nameEn}
+                {productTitle}
               </p>
               {entry.orderFrequencyPercent > 0 && (
                 <span
@@ -327,27 +597,40 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
               )}
             </div>
             <p className="text-[11px] text-slate-500 truncate tabular-nums">
-              <span className="font-bold text-[#0F2942]">{formatSAR(unitPrice, lang)}</span>
+              <span className="font-bold text-[#0F2942]">
+                {formatShopperPrice(unitPrice, activeLang)}
+              </span>
               <span className="text-[#059669] font-semibold"> / {unitLabel}</span>
-              {product.packSpecsAr && (
+              {packSpec && (
                 <>
                   <span className="mx-1 text-slate-300">·</span>
-                  <span>{lang === 'ar' ? product.packSpecsAr : product.packSpecsEn}</span>
+                  <span>{packSpec}</span>
                 </>
               )}
             </p>
           </div>
         </div>
 
-        {/* Right Controls: Unpin local + Instant Stepper */}
+        {/* Right Controls: Speak + Unpin local + Instant Stepper */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {isSpeechSynthesisSupported() && (
+            <button
+              type="button"
+              onClick={() => speakText(formatSpokenProduct(product, unitPrice, activeLang), activeLang)}
+              className="w-9 h-9 rounded-lg border border-slate-200 bg-[#F8FAFC] hover:bg-emerald-50 hover:border-[#059669] text-[#0F2942] hover:text-[#059669] flex items-center justify-center cursor-pointer"
+              aria-label={copy.hearItem}
+            >
+              <Volume2 className="w-4 h-4" />
+            </button>
+          )}
+
           {entry.inLocalPinned && !entry.inAssignedList && !entry.inOrderHistory && (
             <button
               type="button"
               onClick={() => onUnpinLocal(product.id)}
-              className="p-1.5 rounded-lg text-amber-500 hover:bg-amber-50 cursor-pointer"
-              title={lang === 'ar' ? 'إزالة من قائمتي' : 'Remove from My List'}
-              aria-label={lang === 'ar' ? 'إزالة من قائمتي' : 'Remove from My List'}
+              className="hidden sm:flex p-1.5 rounded-lg text-amber-500 hover:bg-amber-50 cursor-pointer"
+              title={copy.removeFromList}
+              aria-label={copy.removeFromList}
             >
               <Star className="w-3.5 h-3.5 fill-amber-400" />
             </button>
@@ -355,31 +638,31 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
 
           {outOfStock ? (
             <span className="px-2.5 py-1.5 rounded-lg bg-slate-200 text-slate-500 text-[11px] font-bold">
-              {lang === 'ar' ? 'نفد' : 'Out'}
+              {copy.outBadge}
             </span>
           ) : qtyInCart > 0 ? (
-            <div className="flex items-center gap-1 bg-white border border-[#059669] rounded-xl p-0.5">
+            <div className="flex items-center gap-1 bg-white border-2 border-[#059669] rounded-xl p-0.5 min-h-[44px]">
               <button
                 type="button"
                 onClick={() =>
                   onChangeQty(product.id, qtyInCart <= product.moq ? 0 : qtyInCart - 1)
                 }
-                className="w-8 h-8 rounded-lg hover:bg-slate-100 text-[#0F2942] flex items-center justify-center cursor-pointer"
-                aria-label={lang === 'ar' ? 'إنقاص' : 'Decrease'}
+                className="w-9 h-9 rounded-lg hover:bg-slate-100 text-[#0F2942] flex items-center justify-center cursor-pointer"
+                aria-label={copy.decreaseQty}
               >
-                <Minus className="w-3.5 h-3.5" />
+                <Minus className="w-4 h-4" />
               </button>
-              <span className="w-7 text-center text-xs sm:text-sm font-extrabold text-[#0F2942] tabular-nums">
+              <span className="w-7 text-center text-sm font-extrabold text-[#0F2942] tabular-nums">
                 {qtyInCart}
               </span>
               <button
                 type="button"
                 disabled={qtyInCart >= product.stockQuantity}
                 onClick={() => onChangeQty(product.id, qtyInCart + 1)}
-                className="w-8 h-8 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer"
-                aria-label={lang === 'ar' ? 'زيادة' : 'Increase'}
+                className="w-9 h-9 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer"
+                aria-label={copy.increaseQty}
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-4 h-4" />
               </button>
             </div>
           ) : (
@@ -391,11 +674,11 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
                   Math.min(product.stockQuantity, Math.max(product.moq || 1, entry.defaultQty))
                 )
               }
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold cursor-pointer min-h-[36px] tabular-nums"
+              className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-extrabold cursor-pointer min-h-[44px] tabular-nums"
               data-testid={`kitchen-add-${product.sku}`}
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{entry.defaultQty > 1 ? `${entry.defaultQty}` : lang === 'ar' ? 'أضف' : 'Add'}</span>
+              <Plus className="w-4 h-4" />
+              <span>{entry.defaultQty > 1 ? `${entry.defaultQty}` : copy.addBtn}</span>
             </button>
           )}
         </div>
@@ -432,25 +715,17 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-sm sm:text-base font-extrabold truncate">
                 {restaurantName
-                  ? lang === 'ar'
-                    ? `ورقة طلب ${restaurantName}`
-                    : `${restaurantName} Kitchen Sheet`
-                  : lang === 'ar'
-                    ? 'قائمتي السريعة (طلب في 3 نقرات)'
-                    : 'My Kitchen Sheet (3-Click Order)'}
+                  ? copy.kitchenSheetRestaurantTitle(restaurantName)
+                  : copy.kitchenSheetTitle}
               </h2>
               <span className="px-2 py-0.5 rounded-full bg-white/15 text-[#34D399] text-[11px] font-extrabold tabular-nums">
-                {entries.length} {lang === 'ar' ? 'صنف' : 'items'}
+                {copy.itemsCountLabel(entries.length)}
               </span>
             </div>
             <p className="text-[11px] text-white/75 truncate">
               {totalOrders > 0
-                ? lang === 'ar'
-                  ? `مرتبة تلقائياً حسب تكرار طلباتك (${totalOrders} طلبات سابقة)`
-                  : `Auto-ranked by order frequency (${totalOrders} past orders)`
-                : lang === 'ar'
-                  ? 'كل احتياجات مطعمك في شاشة واحدة — عبّئ السلة بضغطة'
-                  : 'All your restaurant essentials on one screen — fill cart in 1 tap'}
+                ? copy.kitchenAutoRanked(totalOrders)
+                : copy.kitchenEssentialsSub}
             </p>
           </div>
         </button>
@@ -463,7 +738,7 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
             data-testid="open-paste-whatsapp-btn"
           >
             <ClipboardPaste className="w-3.5 h-3.5 text-[#34D399]" />
-            <span>{lang === 'ar' ? 'لصق واتساب' : 'Paste List'}</span>
+            <span>{copy.pasteShort}</span>
           </button>
 
           <button
@@ -490,15 +765,13 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
               {filledFeedback === 'daily' ? (
                 <>
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{lang === 'ar' ? 'تمت تعبئة الأساسيات' : 'Daily Staples Added'}</span>
+                  <span>{copy.fillDailyDone}</span>
                 </>
               ) : (
                 <>
                   <Zap className="w-4 h-4" />
                   <span>
-                    {lang === 'ar'
-                      ? `تعبئة الأساسيات اليومية (${inStockDaily.length})`
-                      : `Fill Daily Staples (${inStockDaily.length})`}
+                    {copy.fillDaily} ({inStockDaily.length})
                   </span>
                 </>
               )}
@@ -516,9 +789,7 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
                 <ShoppingBag className="w-3.5 h-3.5 text-[#059669]" />
               )}
               <span>
-                {lang === 'ar'
-                  ? `القائمة كاملة (${inStockEntries.length})`
-                  : `Full List (${inStockEntries.length})`}
+                {copy.fillFull} ({inStockEntries.length})
               </span>
             </button>
           </>
@@ -532,15 +803,13 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
             {filledFeedback === 'all' ? (
               <>
                 <CheckCircle2 className="w-4 h-4" />
-                <span>{lang === 'ar' ? 'تمت إضافة القائمة للسلة' : 'Full List Added'}</span>
+                <span>{copy.fillFullDone}</span>
               </>
             ) : (
               <>
                 <Zap className="w-4 h-4" />
                 <span>
-                  {lang === 'ar'
-                    ? `إضافة قائمتي كاملة للسلة (${inStockEntries.length})`
-                    : `Add Full List to Cart (${inStockEntries.length})`}
+                  {copy.fillFull} ({inStockEntries.length})
                 </span>
               </>
             )}
@@ -551,18 +820,27 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
           <button
             type="button"
             onClick={handleRepeatLast}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-slate-700 text-xs font-bold cursor-pointer min-h-[44px]"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border-2 border-amber-300 text-[#0F2942] text-xs sm:text-sm font-extrabold cursor-pointer min-h-[48px]"
             data-testid="repeat-last-order-inline-btn"
           >
             {filledFeedback === 'repeat' ? (
-              <CheckCircle2 className="w-3.5 h-3.5 text-[#059669]" />
+              <CheckCircle2 className="w-4 h-4 text-[#059669]" />
             ) : (
-              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+              <RotateCcw className="w-4 h-4 text-amber-600" />
             )}
-            <span>{lang === 'ar' ? 'تكرار آخر طلب' : 'Repeat Last'}</span>
+            <span>
+              {copy.repeatLastBtn(formatShopperPrice(lastOrder.grandTotal, activeLang))}
+            </span>
           </button>
         )}
       </div>
+
+      {/* Standing Weekly Templates */}
+      {(sortedTemplates.length > 0 || onSaveTemplate) && (
+        <div className="px-3.5 sm:px-5 pb-3 bg-[#F8FAFC] border-b border-slate-200">
+          {renderTemplatesStrip()}
+        </div>
+      )}
 
       {/* Expandable Compact Order Sheet */}
       {expanded && (
@@ -570,20 +848,32 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
           {hasFrequencyTiers ? (
             tierGroups.map((group) => {
               const meta = TIER_META[group.tier];
+              const tierTitle =
+                group.tier === 'daily'
+                  ? copy.tierDaily
+                  : group.tier === 'regular'
+                    ? copy.tierRegular
+                    : copy.tierOccasional;
+              const tierDesc =
+                group.tier === 'daily'
+                  ? copy.tierDailyDesc
+                  : group.tier === 'regular'
+                    ? copy.tierRegularDesc
+                    : copy.tierOccasionalDesc;
               return (
                 <div key={group.tier} className="space-y-2">
                   <div className="flex items-center justify-between gap-2 px-0.5">
                     <div className="flex items-center gap-2">
                       <span className={`w-2 h-2 rounded-full ${meta.dotClass}`} />
                       <h3 className="text-xs sm:text-sm font-extrabold text-[#0F2942]">
-                        {lang === 'ar' ? meta.ar : meta.en}
+                        {tierTitle}
                       </h3>
                       <span className="text-[11px] font-bold text-slate-400 tabular-nums">
                         ({group.items.length})
                       </span>
                     </div>
                     <span className="hidden sm:inline text-[11px] text-slate-500">
-                      {lang === 'ar' ? meta.descAr : meta.descEn}
+                      {tierDesc}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -603,10 +893,10 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
             <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs sm:text-sm">
                 <span className="text-slate-600 font-semibold">
-                  {lang === 'ar' ? `في السلة الآن (${cartCount} وحدة): ` : `In Cart (${cartCount} units): `}
+                  {copy.inCartUnitsLabel(cartCount)}
                 </span>
                 <span className="font-extrabold text-[#0F2942] tabular-nums">
-                  {formatSAR(cartSubtotal, lang)}
+                  {formatShopperPrice(cartSubtotal, activeLang)}
                 </span>
               </div>
               <button
@@ -615,7 +905,7 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F2942] hover:bg-[#173A5C] text-white text-xs sm:text-sm font-extrabold cursor-pointer min-h-[44px]"
                 data-testid="kitchen-sheet-checkout-btn"
               >
-                <span>{lang === 'ar' ? 'إتمام الطلب الآن' : 'Proceed to Checkout'}</span>
+                <span>{copy.proceedCheckout}</span>
                 <DirArrow className="w-4 h-4" />
               </button>
             </div>

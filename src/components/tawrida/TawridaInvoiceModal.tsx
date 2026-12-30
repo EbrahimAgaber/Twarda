@@ -1,11 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Printer, X, FileText, Receipt } from 'lucide-react';
+import { Printer, X, FileText, Receipt, MessageCircle } from 'lucide-react';
 import type { B2BOrder, Lang, StoreConfig } from '../../types/tawrida';
 import {
   generateNonRegisteredOrderQRPayload,
   generateZatcaTLVBase64,
 } from '../../utils/zatca';
+import {
+  buildInvoiceWhatsAppMessage,
+  createWhatsAppConfirmUrl,
+  resolvePublicBaseUrl,
+} from '../../utils/tawridaLogic';
 import { TawridaLogo } from './TawridaLogo';
 
 interface TawridaInvoiceModalProps {
@@ -25,14 +30,19 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
 
   useEffect(() => {
-    if (!order) return;
+    if (!order) {
+      setQrDataUrl('');
+      return;
+    }
     let active = true;
+    setQrDataUrl('');
 
     const savedVatAmount = Math.max(0, Number(order.vatAmount) || 0);
     const savedGrandTotal = Math.max(0, Number(order.grandTotal) || 0);
     const isVatPhase1 =
       (savedVatAmount > 0 || config.zatcaComplianceType === 'phase_1') &&
       Boolean(config.vatNumber?.trim());
+    const baseUrl = resolvePublicBaseUrl(config);
 
     const payload = isVatPhase1
       ? generateZatcaTLVBase64({
@@ -47,12 +57,13 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
           orderId: order.orderNumber,
           grandTotal: savedGrandTotal,
           currency: 'SAR',
-          trackingUrl: `${window.location.origin}/?invoice=${encodeURIComponent(order.orderNumber)}`,
+          trackingUrl: `${baseUrl}/?invoice=${encodeURIComponent(order.orderNumber)}`,
         });
 
     QRCode.toDataURL(payload, {
       width: 180,
       margin: 1,
+      errorCorrectionLevel: 'M',
       color: { dark: '#000000', light: '#FFFFFF' },
     })
       .then((url) => {
@@ -70,6 +81,7 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
   if (!order) return null;
 
   const savedSubtotal = Math.max(0, Number(order.subtotal) || 0);
+  const savedDiscountAmount = Math.max(0, Number(order.discountAmount) || 0);
   const savedDeliveryFee = Math.max(0, Number(order.deliveryFee) || 0);
   const savedVatAmount = Math.max(0, Number(order.vatAmount) || 0);
   const savedGrandTotal = Math.max(0, Number(order.grandTotal) || 0);
@@ -78,6 +90,11 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
     (savedVatAmount > 0 || config.zatcaComplianceType === 'phase_1') &&
     Boolean(config.vatNumber?.trim());
   const vatPct = Math.round((config.vatRate || 0.15) * 100);
+  const invoiceShareUrl = `${resolvePublicBaseUrl(config)}/?invoice=${encodeURIComponent(order.orderNumber)}`;
+  const whatsAppInvoiceHref = createWhatsAppConfirmUrl(
+    order.contactPhone,
+    buildInvoiceWhatsAppMessage(order, config, invoiceShareUrl, lang)
+  );
 
   const paymentLabels: Record<B2BOrder['paymentMethod'], { ar: string; en: string }> = {
     cod: { ar: 'دفع عند الاستلام', en: 'Cash on Delivery' },
@@ -132,10 +149,20 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            <a
+              href={whatsAppInvoiceHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold"
+              data-testid="invoice-whatsapp-btn"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>{lang === 'ar' ? 'إرسال واتساب' : 'Send WhatsApp'}</span>
+            </a>
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer"
               data-testid="invoice-print-btn"
             >
               <Printer className="w-4 h-4" />
@@ -270,6 +297,16 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
                   <span>{lang === 'ar' ? 'مجموع الأصناف (Subtotal):' : 'Items Subtotal:'}</span>
                   <span className="font-bold tabular-nums">{savedSubtotal.toFixed(2)} ر.س</span>
                 </div>
+                {savedDiscountAmount > 0 && (
+                  <div className="flex justify-between font-bold" data-testid="invoice-discount-row">
+                    <span>
+                      {lang === 'ar'
+                        ? `خصم عميل VIP (${order.discountPercent || 0}%):`
+                        : `VIP Discount (${order.discountPercent || 0}%):`}
+                    </span>
+                    <span className="tabular-nums">-{savedDiscountAmount.toFixed(2)} ر.س</span>
+                  </div>
+                )}
                 {savedDeliveryFee > 0 && (
                   <div className="flex justify-between">
                     <span>{lang === 'ar' ? 'رسوم التوصيل الصباحي:' : 'Morning Delivery Fee:'}</span>

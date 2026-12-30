@@ -19,6 +19,9 @@ import {
   Copy,
   AlertTriangle,
   RotateCcw,
+  Zap,
+  Percent,
+  ImageOff,
 } from 'lucide-react';
 import {
   WHOLESALE_UNITS,
@@ -40,14 +43,18 @@ import {
   getCategoryLabel,
   getEffectivePrice,
   indexWholesaleProducts,
+  isMissingProductImageUrl,
   normalizeArabicDigits,
   normalizeArabicText,
   paginateItems,
   parseTawridaCatalogCsv,
   sanitizeBulkTiers,
   slugifyCategoryId,
+  computeBulkPriceChanges,
+  type BulkPriceRounding,
 } from '../../../utils/tawridaLogic';
 import { uploadImageToServer } from '../../../utils/imageUploader';
+import { QuickStartOnboardingCard } from './QuickStartOnboardingCard';
 
 function parseLocalizedNumber(raw: string): number {
   const normalized = normalizeArabicDigits(raw)
@@ -67,6 +74,8 @@ interface AdminCatalogTabProps {
   onDeleteProduct: (productId: string) => Promise<void>;
   onBulkDeleteProducts?: (productIds: string[]) => Promise<void>;
   onSaveConfig: (nextConfig: StoreConfig) => Promise<void>;
+  onOpenSettings?: () => void;
+  onOpenQrPoster?: () => void;
 }
 
 const DEFAULT_IMAGE_BY_CATEGORY: Record<string, string> = {
@@ -95,10 +104,14 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
   onDeleteProduct,
   onBulkDeleteProducts,
   onSaveConfig,
+  onOpenSettings,
+  onOpenQrPoster,
 }) => {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<ProductCategory | 'all'>('all');
   const [onlyDuplicates, setOnlyDuplicates] = useState(false);
+  const [marketMode, setMarketMode] = useState(false);
+  const [marketFilter, setMarketFilter] = useState<'all' | 'out' | 'dirty'>('all');
   const [page, setPage] = useState(1);
   const [inlineEdits, setInlineEdits] = useState<Record<string, { price: string; stock: string }>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -127,6 +140,24 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
   const [newCatAr, setNewCatAr] = useState('');
   const [newCatEn, setNewCatEn] = useState('');
   const [savingCategory, setSavingCategory] = useState(false);
+
+  // Bulk percentage price updater panel state
+  const [showBulkPricePanel, setShowBulkPricePanel] = useState(false);
+  const [bulkPriceCategory, setBulkPriceCategory] = useState<string>('all');
+  const [bulkPricePercent, setBulkPricePercent] = useState<string>('5');
+  const [bulkPriceRounding, setBulkPriceRounding] = useState<BulkPriceRounding>('integer');
+
+  // Broken & missing photo finder state
+  const [showPhotoFinderPanel, setShowPhotoFinderPanel] = useState(false);
+  const [brokenImageIds, setBrokenImageIds] = useState<Set<string>>(() => new Set());
+  const [scanningPhotos, setScanningPhotos] = useState(false);
+  const [photoScanProgress, setPhotoScanProgress] = useState<{ done: number; total: number } | null>(
+    null
+  );
+  const [photoDraftUrls, setPhotoDraftUrls] = useState<Record<string, string>>({});
+  const [photoSavingId, setPhotoSavingId] = useState<string | null>(null);
+  const quickPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const quickPhotoTargetRef = useRef<WholesaleProduct | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -191,6 +222,17 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
     const list = indexed.filter((p) => {
       if (onlyDuplicates && !duplicateInfo.duplicateProductIds.has(p.id)) return false;
       if (category !== 'all' && p.category !== category) return false;
+      if (marketMode) {
+        const isOut = !p.inStock || p.stockQuantity <= 0;
+        if (marketFilter === 'out' && !isOut) return false;
+        if (marketFilter === 'dirty') {
+          const draft = inlineEdits[p.id];
+          const isDirty =
+            Boolean(draft) &&
+            (draft.price !== String(p.price) || draft.stock !== String(p.stockQuantity));
+          if (!isDirty) return false;
+        }
+      }
       if (!q) return true;
       return (
         p._searchIndex.includes(q) ||
@@ -205,11 +247,152 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
       });
     }
     return list;
-  }, [indexed, search, category, onlyDuplicates, duplicateInfo]);
+  }, [indexed, search, category, onlyDuplicates, duplicateInfo, marketMode, marketFilter, inlineEdits]);
+
+  const outOfStockCount = useMemo(
+    () => products.filter((p) => !p.inStock || p.stockQuantity <= 0).length,
+    [products]
+  );
+
+  const photoIssueProducts = useMemo(
+    () =>
+      products.filter(
+        (p) => isMissingProductImageUrl(p.imageUrl) || brokenImageIds.has(p.id)
+      ),
+    [products, brokenImageIds]
+  );
+
+  const markBrokenImage = (productId: string) => {
+    setBrokenImageIds((prev) => {
+      if (prev.has(productId)) return prev;
+      const next = new Set(prev);
+      next.add(productId);
+      return next;
+    });
+  };
+
+  const clearBrokenImage = (productId: string) => {
+    setBrokenImageIds((prev) => {
+      if (!prev.has(productId)) return prev;
+      const next = new Set(prev);
+      next.delete(productId);
+      return next;
+    });
+  };
+
+  const handleScanLivePhotos = async () => {
+    const candidates = products.filter((p) => !isMissingProductImageUrl(p.imageUrl));
+    setScanningPhotos(true);
+    setPhotoScanProgress({ done: 0, total: candidates.length });
+    const nextBroken = new Set<string>();
+    const probeOne = (prod: WholesaleProduct) =>
+      new Promise<void>((resolve) => {
+        const img = new Image();
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          if (!ok) nextBroken.add(prod.id);
+          resolve();
+        };
+        const timer = window.setTimeout(() => finish(false), 6000);
+        img.onload = () => finish(true);
+        img.onerror = () => finish(false);
+        img.src = prod.imageUrl;
+      });
+
+    let done = 0;
+    const chunkSize = 8;
+    for (let i = 0; i < candidates.length; i += chunkSize) {
+      const slice = candidates.slice(i, i + chunkSize);
+      await Promise.all(
+        slice.map(async (item) => {
+          await probeOne(item);
+          done += 1;
+          setPhotoScanProgress({ done, total: candidates.length });
+        })
+      );
+    }
+    setBrokenImageIds(nextBroken);
+    setScanningPhotos(false);
+    const totalIssues =
+      products.filter((p) => isMissingProductImageUrl(p.imageUrl) || nextBroken.has(p.id)).length;
+    flashMessage(
+      totalIssues === 0
+        ? lang === 'ar'
+          ? 'جميع صور الكتالوج تعمل بنجاح.'
+          : 'All catalog photos loaded successfully.'
+        : lang === 'ar'
+          ? `تم العثور على ${totalIssues} منتج بصورة مفقودة أو معطلة.`
+          : `Found ${totalIssues} product(s) with missing or broken photos.`
+    );
+  };
+
+  const handleQuickReplacePhoto = async (product: WholesaleProduct, nextUrl: string) => {
+    const cleanUrl = nextUrl.trim();
+    if (!cleanUrl) return;
+    setPhotoSavingId(product.id);
+    setActionError('');
+    try {
+      await onSaveProduct({
+        ...product,
+        imageUrl: cleanUrl,
+        updatedAt: new Date().toISOString(),
+      });
+      clearBrokenImage(product.id);
+      setPhotoDraftUrls((prev) => {
+        const copy = { ...prev };
+        delete copy[product.id];
+        return copy;
+      });
+      flashMessage(
+        lang === 'ar'
+          ? `تم تحديث صورة "${product.nameAr}"`
+          : `Updated photo for "${product.nameEn || product.nameAr}"`
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : lang === 'ar'
+            ? 'تعذر تحديث الصورة.'
+            : 'Could not update photo.'
+      );
+    } finally {
+      setPhotoSavingId(null);
+    }
+  };
+
+  const handleQuickPhotoUploadChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const target = quickPhotoTargetRef.current;
+    if (!file || !target) return;
+    setPhotoSavingId(target.id);
+    setActionError('');
+    try {
+      const uploadedUrl = await uploadImageToServer(file, {
+        prefix: target.sku || target.id,
+      });
+      await handleQuickReplacePhoto(target, uploadedUrl);
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : lang === 'ar'
+            ? 'تعذر رفع الصورة الجديدة.'
+            : 'Failed to upload replacement photo.'
+      );
+      setPhotoSavingId(null);
+    } finally {
+      quickPhotoTargetRef.current = null;
+    }
+  };
 
   const paginated = useMemo(
-    () => paginateItems(filtered, page, CATALOG_PAGE_SIZE),
-    [filtered, page]
+    () => paginateItems(filtered, page, marketMode ? 60 : CATALOG_PAGE_SIZE),
+    [filtered, page, marketMode]
   );
 
   // Keep page clamped when items are deleted
@@ -248,6 +431,41 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
     () => products.filter((p) => isProductDirty(p)),
     [products, inlineEdits]
   );
+
+  const bulkPriceChanges = useMemo(() => {
+    const pct = parseLocalizedNumber(bulkPricePercent);
+    if (!Number.isFinite(pct) || pct === 0) return [];
+    return computeBulkPriceChanges(products, {
+      category: bulkPriceCategory,
+      percentDelta: pct,
+      rounding: bulkPriceRounding,
+    });
+  }, [products, bulkPriceCategory, bulkPricePercent, bulkPriceRounding]);
+
+  const handleApplyBulkPriceDraft = () => {
+    if (bulkPriceChanges.length === 0) return;
+    const prodById = new Map(products.map((p) => [p.id, p]));
+    setInlineEdits((prev) => {
+      const next = { ...prev };
+      for (const change of bulkPriceChanges) {
+        const prod = prodById.get(change.productId);
+        if (!prod) continue;
+        next[change.productId] = {
+          price: String(change.newPrice),
+          stock: prev[change.productId]?.stock ?? String(prod.stockQuantity),
+        };
+      }
+      return next;
+    });
+    setShowBulkPricePanel(false);
+    setCategory(bulkPriceCategory);
+    setPage(1);
+    flashMessage(
+      lang === 'ar'
+        ? `تم تطبيق التعديل على ${bulkPriceChanges.length} صنف كمسودة — اضغط "حفظ كل التعديلات" للاعتماد`
+        : `Applied to ${bulkPriceChanges.length} SKU(s) as draft — tap "Save All" to publish`
+    );
+  };
 
   const toggleSelectProduct = (productId: string) => {
     setConfirmBulkDelete(false);
@@ -907,6 +1125,41 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
 
           <button
             type="button"
+            onClick={() => {
+              setMarketMode((v) => !v);
+              setMarketFilter('all');
+              setPage(1);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-extrabold cursor-pointer min-h-[40px] ${
+              marketMode
+                ? 'bg-[#F59E0B] text-[#0F2942] border-amber-500'
+                : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+            }`}
+            data-testid="admin-market-mode-btn"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span>{lang === 'ar' ? 'وضع السوق السريع' : 'Market Mode'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setBulkPriceCategory(category);
+              setShowBulkPricePanel((v) => !v);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold cursor-pointer min-h-[40px] ${
+              showBulkPricePanel
+                ? 'bg-[#0F2942] text-white border-[#0F2942]'
+                : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-[#047857]'
+            }`}
+            data-testid="admin-bulk-price-btn"
+          >
+            <Percent className="w-3.5 h-3.5" />
+            <span>{lang === 'ar' ? 'تعديل الأسعار %' : 'Bulk % Price'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowCategoriesPanel((v) => !v)}
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer min-h-[40px] ${
               showCategoriesPanel
@@ -917,6 +1170,33 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
           >
             <Tags className="w-3.5 h-3.5" />
             <span>{lang === 'ar' ? 'الأقسام' : 'Categories'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowPhotoFinderPanel((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer min-h-[40px] ${
+              showPhotoFinderPanel
+                ? 'bg-rose-600 text-white border-rose-600'
+                : photoIssueProducts.length > 0
+                  ? 'bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-800'
+                  : 'bg-white hover:bg-slate-50 border-slate-300 text-[#0F2942]'
+            }`}
+            data-testid="admin-photo-finder-btn"
+          >
+            <ImageOff className="w-3.5 h-3.5" />
+            <span>{lang === 'ar' ? 'فحص الصور' : 'Photo Check'}</span>
+            {photoIssueProducts.length > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold tabular-nums ${
+                  showPhotoFinderPanel
+                    ? 'bg-white/25 text-white'
+                    : 'bg-rose-600 text-white'
+                }`}
+              >
+                {photoIssueProducts.length}
+              </span>
+            )}
           </button>
 
           <button
@@ -1009,6 +1289,184 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
           </div>
         )}
 
+        {/* Hidden file input for 1-tap photo replacement */}
+        <input
+          ref={quickPhotoInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleQuickPhotoUploadChange}
+          className="hidden"
+        />
+
+        {/* Broken & Missing Photo Finder Panel */}
+        {showPhotoFinderPanel && (
+          <div
+            className="bg-rose-50/50 border border-rose-200 rounded-2xl p-3.5 sm:p-4 space-y-3"
+            data-testid="admin-photo-finder-panel"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-extrabold text-[#0F2942] flex items-center gap-1.5">
+                  <ImageOff className="w-4 h-4 text-rose-600" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'باحث الصور المفقودة والمعطلة (استبدال سريع)'
+                      : 'Missing & Broken Photo Finder (Quick Replace)'}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-600">
+                  {lang === 'ar'
+                    ? 'افحص جميع روابط صور الأصناف لاكتشاف الصور التي تعطي 404 أو لا تفتح، واستبدلها بضغطة زر.'
+                    : 'Scan all product image URLs to catch 404 or broken links and swap them in one tap.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={scanningPhotos || products.length === 0}
+                  onClick={handleScanLivePhotos}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F2942] hover:bg-[#173A5C] disabled:opacity-50 text-white text-xs font-bold cursor-pointer min-h-[38px]"
+                  data-testid="admin-scan-photos-btn"
+                >
+                  {scanningPhotos ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5 text-[#34D399]" />
+                  )}
+                  <span>
+                    {scanningPhotos && photoScanProgress
+                      ? `${photoScanProgress.done}/${photoScanProgress.total}`
+                      : lang === 'ar'
+                        ? 'فحص كل الصور الآن'
+                        : 'Scan All Live Photos'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPhotoFinderPanel(false)}
+                  className="p-2 rounded-lg text-slate-500 hover:bg-white cursor-pointer"
+                  aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {photoIssueProducts.length === 0 ? (
+              <div className="bg-white border border-emerald-200 rounded-xl p-4 text-center text-xs font-bold text-emerald-800">
+                {lang === 'ar'
+                  ? 'لا توجد صور مفقودة أو معطلة مكتشفة حالياً. اضغط "فحص كل الصور الآن" للتحقق من روابط الصور على الخادم.'
+                  : 'No missing or broken photos detected yet. Click "Scan All Live Photos" to verify every product URL.'}
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-[380px] overflow-y-auto pe-1">
+                {photoIssueProducts.map((prod) => {
+                  const isMissing = isMissingProductImageUrl(prod.imageUrl);
+                  const isBusy = photoSavingId === prod.id;
+                  const draftUrl = photoDraftUrls[prod.id] ?? '';
+                  return (
+                    <div
+                      key={prod.id}
+                      className="bg-white border border-rose-200 rounded-xl p-3 space-y-2.5"
+                      data-testid={`photo-issue-row-${prod.id}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-extrabold text-[#0F172A]">
+                              {lang === 'ar' ? prod.nameAr : prod.nameEn || prod.nameAr}
+                            </span>
+                            <span className="text-[11px] font-latin text-slate-500" dir="ltr">
+                              #{prod.sku}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-extrabold">
+                              {isMissing
+                                ? lang === 'ar'
+                                  ? 'بدون صورة'
+                                  : 'Missing URL'
+                                : lang === 'ar'
+                                  ? 'رابط معطل / 404'
+                                  : 'Broken / 404'}
+                            </span>
+                          </div>
+                          {!isMissing && (
+                            <p
+                              className="text-[11px] text-slate-400 font-latin truncate max-w-[440px]"
+                              dir="ltr"
+                            >
+                              {prod.imageUrl}
+                            </p>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            quickPhotoTargetRef.current = prod;
+                            quickPhotoInputRef.current?.click();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ImagePlus className="w-3.5 h-3.5" />
+                          )}
+                          <span>{lang === 'ar' ? 'رفع صورة' : 'Upload'}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {QUICK_GALLERY_PRESETS.map((preset) => (
+                          <button
+                            key={preset.url}
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleQuickReplacePhoto(prod, preset.url)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-[11px] font-bold text-[#0F2942] cursor-pointer"
+                          >
+                            <img
+                              src={preset.url}
+                              alt=""
+                              className="w-4 h-4 rounded object-cover"
+                            />
+                            <span>{lang === 'ar' ? preset.ar : preset.en}</span>
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="url"
+                          dir="ltr"
+                          value={draftUrl}
+                          onChange={(e) =>
+                            setPhotoDraftUrls((prev) => ({
+                              ...prev,
+                              [prod.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="https://..."
+                          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-latin"
+                        />
+                        <button
+                          type="button"
+                          disabled={isBusy || !draftUrl.trim()}
+                          onClick={() => handleQuickReplacePhoto(prod, draftUrl)}
+                          className="px-3 py-1.5 rounded-lg bg-[#0F2942] hover:bg-[#173A5C] disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+                        >
+                          {lang === 'ar' ? 'حفظ الرابط' : 'Save URL'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Bulk Unsaved Price/Stock Changes Bar */}
         {dirtyProducts.length > 1 && (
           <div
@@ -1045,6 +1503,189 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
                   {lang === 'ar'
                     ? `حفظ كل التعديلات (${dirtyProducts.length})`
                     : `Save All (${dirtyProducts.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Bulk Percentage Price Adjuster Panel */}
+        {showBulkPricePanel && (
+          <div
+            className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-3"
+            data-testid="admin-bulk-price-panel"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs sm:text-sm font-extrabold text-[#0F2942]">
+                  {lang === 'ar'
+                    ? 'تعديل الأسعار بنسبة مئوية حسب القسم'
+                    : 'Bulk Percentage Price Update by Category'}
+                </p>
+                <p className="text-[11px] text-slate-600">
+                  {lang === 'ar'
+                    ? 'تُحمّل الأسعار الجديدة كمسودة للمراجعة قبل الضغط على "حفظ كل التعديلات"'
+                    : 'Loads updated prices into draft edits so you can review before saving'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBulkPricePanel(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-white cursor-pointer"
+                aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700">
+                  {lang === 'ar' ? 'القسم المستهدف' : 'Target Category'}
+                </label>
+                <select
+                  value={bulkPriceCategory}
+                  onChange={(e) => setBulkPriceCategory(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-[#0F2942] min-h-[38px]"
+                  data-testid="admin-bulk-price-category"
+                >
+                  <option value="all">{lang === 'ar' ? 'كل الأقسام' : 'All Categories'}</option>
+                  {allCategories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {lang === 'ar' ? c.ar : c.en}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700">
+                  {lang === 'ar' ? 'النسبة المئوية (%)' : 'Percentage (%)'}
+                </label>
+                <input
+                  type="number"
+                  step="1"
+                  min={-50}
+                  max={100}
+                  value={bulkPricePercent}
+                  onChange={(e) => setBulkPricePercent(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-extrabold text-[#0F2942] tabular-nums min-h-[38px]"
+                  data-testid="admin-bulk-price-percent-input"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700">
+                  {lang === 'ar' ? 'التقريب' : 'Rounding'}
+                </label>
+                <select
+                  value={bulkPriceRounding}
+                  onChange={(e) => setBulkPriceRounding(e.target.value as BulkPriceRounding)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-[#0F2942] min-h-[38px]"
+                  data-testid="admin-bulk-price-rounding"
+                >
+                  <option value="integer">
+                    {lang === 'ar' ? 'أقرب 1 ريال' : 'Nearest 1 SAR'}
+                  </option>
+                  <option value="half">
+                    {lang === 'ar' ? 'أقرب 0.50 ريال' : 'Nearest 0.50 SAR'}
+                  </option>
+                  <option value="decimal">
+                    {lang === 'ar' ? 'دقيق (هللات)' : 'Exact (2 decimals)'}
+                  </option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[-10, -5, 5, 10, 15].map((preset) => {
+                const label = preset > 0 ? `+${preset}%` : `${preset}%`;
+                const active = Number(bulkPricePercent) === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setBulkPricePercent(String(preset))}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border tabular-nums cursor-pointer min-h-[34px] ${
+                      active
+                        ? 'bg-[#059669] text-white border-[#059669]'
+                        : preset < 0
+                          ? 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50'
+                          : 'bg-white text-[#047857] border-emerald-200 hover:bg-emerald-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Live Preview */}
+            <div className="p-2.5 rounded-xl bg-white border border-emerald-200 space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-bold text-[#0F2942]">
+                <span>
+                  {lang === 'ar'
+                    ? `معاينة (${bulkPriceChanges.length} صنف سيتغير)`
+                    : `Preview (${bulkPriceChanges.length} SKU(s) affected)`}
+                </span>
+              </div>
+              {bulkPriceChanges.length === 0 ? (
+                <p className="text-[11px] text-slate-500">
+                  {lang === 'ar'
+                    ? 'لا توجد تغييرات سعرية بهذه القيمة'
+                    : 'No price changes for the selected filter and percentage'}
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {bulkPriceChanges.slice(0, 4).map((item) => (
+                    <div
+                      key={item.productId}
+                      className="py-1 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="truncate font-semibold text-slate-700">
+                        {lang === 'ar' ? item.nameAr : item.nameEn}
+                      </span>
+                      <span className="shrink-0 font-extrabold tabular-nums text-[#0F2942]">
+                        <span className="line-through text-slate-400 font-semibold me-1.5">
+                          {formatSAR(item.oldPrice, lang)}
+                        </span>
+                        <span className={item.newPrice > item.oldPrice ? 'text-[#059669]' : 'text-rose-700'}>
+                          {formatSAR(item.newPrice, lang)}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                  {bulkPriceChanges.length > 4 && (
+                    <p className="pt-1 text-[11px] font-semibold text-slate-500">
+                      {lang === 'ar'
+                        ? `+ ${bulkPriceChanges.length - 4} أصناف أخرى`
+                        : `+ ${bulkPriceChanges.length - 4} more item(s)`}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkPricePanel(false)}
+                className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-700 cursor-pointer min-h-[38px]"
+              >
+                {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={bulkPriceChanges.length === 0}
+                onClick={handleApplyBulkPriceDraft}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white text-xs font-extrabold cursor-pointer min-h-[38px]"
+                data-testid="admin-bulk-price-apply-btn"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>
+                  {lang === 'ar'
+                    ? `تطبيق كمسودة (${bulkPriceChanges.length})`
+                    : `Apply to Draft (${bulkPriceChanges.length})`}
                 </span>
               </button>
             </div>
@@ -1247,42 +1888,15 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
 
       {/* Empty Catalog Onboarding Card OR Paginated Table */}
       {products.length === 0 ? (
-        <div
-          className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-4"
-          data-testid="admin-catalog-empty"
-        >
-          <div className="w-14 h-14 rounded-2xl bg-[#059669]/10 text-[#059669] flex items-center justify-center mx-auto">
-            <PackagePlus className="w-7 h-7" />
-          </div>
-          <div className="space-y-1 max-w-md mx-auto">
-            <h3 className="text-base sm:text-lg font-extrabold text-[#0F2942]">
-              {lang === 'ar' ? 'ابدأ ببناء كتالوج توريدة الخاص بك' : 'Start Building Your Tawrida Catalog'}
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
-              {lang === 'ar'
-                ? 'أضف أصناف الجملة يدوياً مع صورها وتكلفتها وخصومات الكميات، أو استورد جدولك بالكامل من ملف CSV دفعة واحدة.'
-                : 'Add wholesale SKUs with photos, cost margins, and bulk price tiers, or bulk-import your spreadsheet via CSV.'}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={openNewProductModal}
-              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold cursor-pointer min-h-[46px]"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{lang === 'ar' ? 'إضافة أول صنف' : 'Add First Item'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-[#0F2942] text-sm font-bold cursor-pointer min-h-[46px]"
-            >
-              <Upload className="w-4 h-4 text-[#059669]" />
-              <span>{lang === 'ar' ? 'استيراد ملف CSV' : 'Import CSV File'}</span>
-            </button>
-          </div>
-        </div>
+        <QuickStartOnboardingCard
+          config={config}
+          products={products}
+          lang={lang}
+          onAddFirstProduct={openNewProductModal}
+          onImportCsv={() => fileInputRef.current?.click()}
+          onOpenSettings={() => onOpenSettings?.()}
+          onOpenQrPoster={() => onOpenQrPoster?.()}
+        />
       ) : paginated.pageItems.length === 0 ? (
         <div
           className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3"
@@ -1306,6 +1920,176 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
             <RotateCcw className="w-3.5 h-3.5" />
             <span>{lang === 'ar' ? 'إعادة ضبط البحث' : 'Reset Filters'}</span>
           </button>
+        </div>
+      ) : marketMode ? (
+        <div className="space-y-3" data-testid="admin-market-quick-list">
+          {/* Quick Sub-Filters for 4 AM Wholesale Market Walk */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-2xl p-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all' as const, ar: 'الكل', en: 'All', count: products.length },
+                  { id: 'out' as const, ar: 'نفد المخزون', en: 'Out of Stock', count: outOfStockCount },
+                  { id: 'dirty' as const, ar: 'معدّل', en: 'Modified', count: dirtyProducts.length },
+                ] as const
+              ).map((tab) => {
+                const active = marketFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setMarketFilter(tab.id);
+                      setPage(1);
+                    }}
+                    className={`px-3 py-2 rounded-xl text-xs font-extrabold border cursor-pointer min-h-[40px] ${
+                      active
+                        ? 'bg-[#0F2942] text-white border-[#0F2942]'
+                        : 'bg-white text-[#0F2942] border-amber-200 hover:bg-amber-100/60'
+                    }`}
+                    data-testid={`market-filter-${tab.id}`}
+                  >
+                    <span>{lang === 'ar' ? tab.ar : tab.en}</span>
+                    <span className={`ms-1 tabular-nums ${active ? 'text-[#34D399]' : 'text-slate-500'}`}>
+                      ({tab.count})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] font-bold text-amber-900">
+              {lang === 'ar'
+                ? 'تحكم بيد واحدة: إغلاق الصنف أو تحديث السعر فوراً'
+                : 'One-handed market mode: toggle stock or update price instantly'}
+            </span>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden">
+            {paginated.pageItems.map((p) => {
+              const draft = inlineEdits[p.id];
+              const priceVal = draft ? draft.price : String(p.price);
+              const dirty = isProductDirty(p);
+              const isBusy = savingId === p.id || savingAllInline;
+              const isOut = !p.inStock || p.stockQuantity <= 0;
+
+              return (
+                <div
+                  key={p.id}
+                  className={`px-3 py-2.5 flex items-center gap-2.5 ${
+                    isOut ? 'bg-rose-50/60' : dirty ? 'bg-emerald-50/50' : 'bg-white'
+                  }`}
+                  data-testid={`market-row-${p.sku}`}
+                >
+                  <img
+                    src={
+                      p.imageUrl ||
+                      DEFAULT_IMAGE_BY_CATEGORY[p.category] ||
+                      '/images/catalog/takeaway-packaging.jpg'
+                    }
+                    alt={lang === 'ar' ? p.nameAr : p.nameEn}
+                    loading="lazy"
+                    width={44}
+                    height={44}
+                    onError={(e) => {
+                      markBrokenImage(p.id);
+                      const img = e.currentTarget;
+                      if (!img.dataset.fallbackApplied) {
+                        img.dataset.fallbackApplied = '1';
+                        img.src =
+                          DEFAULT_IMAGE_BY_CATEGORY[p.category] ||
+                          '/images/catalog/takeaway-packaging.jpg';
+                      }
+                    }}
+                    className={`w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200 ${
+                      isOut ? 'grayscale opacity-70' : ''
+                    }`}
+                  />
+
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={`text-xs sm:text-sm font-extrabold truncate ${
+                        isOut ? 'text-rose-900 line-through' : 'text-[#0F2942]'
+                      }`}
+                    >
+                      {lang === 'ar' ? p.nameAr : p.nameEn}
+                    </p>
+                    <p className="text-[11px] font-semibold text-slate-500 truncate">
+                      {lang === 'ar' ? p.unitLabelAr : p.unitLabelEn}
+                      {p.packSpecsAr ? ` · ${lang === 'ar' ? p.packSpecsAr : p.packSpecsEn}` : ''}
+                    </p>
+                  </div>
+
+                  {/* Direct Price Input */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      dir="ltr"
+                      value={priceVal}
+                      aria-label={lang === 'ar' ? `سعر ${p.nameAr}` : `Price ${p.nameEn}`}
+                      onChange={(e) =>
+                        setInlineEdits((prev) => ({
+                          ...prev,
+                          [p.id]: {
+                            price: e.target.value,
+                            stock: prev[p.id]?.stock ?? String(p.stockQuantity),
+                          },
+                        }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && dirty) {
+                          void handleQuickSave(p);
+                        }
+                      }}
+                      className={`w-18 sm:w-20 px-2 py-2 rounded-xl border text-center text-sm font-extrabold tabular-nums min-h-[44px] ${
+                        dirty
+                          ? 'border-[#059669] bg-white text-[#047857]'
+                          : 'border-slate-300 bg-[#F8FAFC] text-[#0F2942]'
+                      }`}
+                      data-testid={`market-price-${p.sku}`}
+                    />
+                    {dirty && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleQuickSave(p)}
+                        className="w-11 h-11 rounded-xl bg-[#059669] hover:bg-[#047857] text-white flex items-center justify-center cursor-pointer shrink-0"
+                        aria-label={lang === 'ar' ? 'حفظ السعر' : 'Save price'}
+                        data-testid={`market-save-${p.sku}`}
+                      >
+                        {savingId === p.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Check className="w-5 h-5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Big 1-Tap In Stock / OUT Toggle */}
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleToggleFlag(p, 'inStock')}
+                    className={`px-3 py-2 rounded-xl text-xs font-extrabold cursor-pointer min-h-[44px] min-w-[74px] sm:min-w-[86px] shrink-0 transition-colors border ${
+                      isOut
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-700'
+                        : 'bg-[#059669] hover:bg-[#047857] text-white border-emerald-700'
+                    }`}
+                    data-testid={`market-stock-toggle-${p.sku}`}
+                  >
+                    {isOut
+                      ? lang === 'ar'
+                        ? 'نفد'
+                        : 'OUT'
+                      : lang === 'ar'
+                        ? 'متوفر'
+                        : 'IN'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : (
         <>
@@ -1356,6 +2140,7 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
                       alt={p.nameAr}
                       loading="lazy"
                       decoding="async"
+                      onError={() => markBrokenImage(p.id)}
                       className="w-12 h-12 rounded-xl object-cover bg-slate-100 border border-slate-100 shrink-0"
                     />
 
@@ -1653,6 +2438,7 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
                               alt={p.nameAr}
                               loading="lazy"
                               decoding="async"
+                              onError={() => markBrokenImage(p.id)}
                               className="w-10 h-10 rounded-lg object-cover bg-slate-100 shrink-0"
                             />
                             <div className="min-w-0">

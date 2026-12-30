@@ -3,6 +3,8 @@ import {
   CartEntry,
   CreditAccount,
   CustomerPortalLookup,
+  DeliveryClaimReason,
+  DriverAccessStatus,
   KitchenListLookupResponse,
   PantryListItem,
   PaymentMethod,
@@ -32,6 +34,30 @@ function adminHeaders(): Record<string, string> {
   };
   if (adminBearerToken) {
     headers['Authorization'] = `Bearer ${adminBearerToken}`;
+  }
+  return headers;
+}
+
+/**
+ * In-memory driver Bearer session token (never persisted to localStorage/sessionStorage).
+ */
+let driverBearerToken: string | null = null;
+
+export function setDriverSessionToken(token: string | null): void {
+  driverBearerToken = token;
+}
+
+export function getDriverSessionToken(): string | null {
+  return driverBearerToken;
+}
+
+function driverHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (driverBearerToken) {
+    headers['Authorization'] = `Bearer ${driverBearerToken}`;
   }
   return headers;
 }
@@ -125,6 +151,7 @@ export interface CreditEligibilityResponse {
   creditLimit?: number;
   currentBalance?: number;
   remainingCredit?: number;
+  discountPercent?: number;
 }
 
 export async function checkMonthlyTabEligibility(
@@ -187,6 +214,101 @@ export async function fetchCustomerPortal(
   return parseJson<CustomerPortalLookup>(res);
 }
 
+export async function submitCustomerDeliveryClaim(payload: {
+  orderNumber: string;
+  contactPhone: string;
+  reason: DeliveryClaimReason;
+  note: string;
+}): Promise<{ success: boolean; order: B2BOrder }> {
+  const res = await fetch('/api/tawrida/customer-claim', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJson<{ success: boolean; order: B2BOrder }>(res);
+}
+
+export async function uploadCustomerBankReceipt(payload: {
+  orderNumber: string;
+  contactPhone: string;
+  imageDataUrl: string;
+}): Promise<{ success: boolean; order: B2BOrder }> {
+  const res = await fetch('/api/tawrida/customer-receipt', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJson<{ success: boolean; order: B2BOrder }>(res);
+}
+
+// =========================================================================
+// STANDALONE DRIVER PORTAL API (In-memory driver Bearer token)
+// =========================================================================
+
+export interface DriverPortalConfig {
+  storeNameAr: string;
+  storeNameEn: string;
+  cityAr: string;
+  cityEn: string;
+  deliveryTime: string;
+  whatsappNumber: string;
+  supportPhone: string;
+}
+
+export async function unlockDriverPortal(payload: {
+  token: string;
+  pin: string;
+}): Promise<{ success: boolean; token: string; config: DriverPortalConfig }> {
+  const res = await fetch('/api/tawrida/driver/unlock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJson(res);
+}
+
+export async function fetchDriverOrders(): Promise<{
+  success: boolean;
+  config: DriverPortalConfig;
+  orders: B2BOrder[];
+}> {
+  const res = await fetch('/api/tawrida/driver/orders', {
+    cache: 'no-store',
+    headers: driverHeaders(),
+  });
+  return parseJson(res);
+}
+
+export async function uploadDriverProofImage(
+  imageDataUrl: string
+): Promise<{ success: boolean; url: string }> {
+  const res = await fetch('/api/tawrida/driver/upload-proof', {
+    method: 'POST',
+    headers: driverHeaders(),
+    body: JSON.stringify({ imageDataUrl }),
+  });
+  return parseJson(res);
+}
+
+export async function updateDriverOrder(
+  orderId: string,
+  patch: {
+    status?: 'out_for_delivery' | 'delivered';
+    paymentStatus?: 'paid' | 'on_tab';
+    deliveryProofUrl?: string | null;
+  }
+): Promise<{ success: boolean; order: B2BOrder }> {
+  const res = await fetch(
+    `/api/tawrida/driver/orders/${encodeURIComponent(orderId)}`,
+    {
+      method: 'PATCH',
+      headers: driverHeaders(),
+      body: JSON.stringify(patch),
+    }
+  );
+  return parseJson(res);
+}
+
 // =========================================================================
 // ADMIN API (Protected by Bearer token)
 // =========================================================================
@@ -243,6 +365,19 @@ export interface AdminDashboardState {
   orders: B2BOrder[];
   creditAccounts: CreditAccount[];
   kitchenLists?: Record<string, RestaurantKitchenList>;
+  driverAccessStatus?: DriverAccessStatus;
+}
+
+export async function manageAdminDriverAccess(payload: {
+  action: 'setup' | 'rotate' | 'disable';
+  pin?: string;
+}): Promise<{ success: boolean; driverAccessStatus: DriverAccessStatus }> {
+  const res = await fetch('/api/tawrida/admin/driver-access', {
+    method: 'POST',
+    headers: adminHeaders(),
+    body: JSON.stringify(payload),
+  });
+  return parseJson(res);
 }
 
 export async function fetchAdminState(): Promise<AdminDashboardState> {
@@ -324,6 +459,8 @@ export async function updateAdminOrder(
     status?: B2BOrder['status'];
     paymentStatus?: B2BOrder['paymentStatus'];
     deliveryNote?: string;
+    deliveryProofUrl?: string | null;
+    resolveClaim?: { resolutionNote?: string };
   }
 ): Promise<{ success: boolean; order: B2BOrder }> {
   const res = await fetch(
@@ -365,6 +502,7 @@ export async function upsertCreditAccount(account: {
   restaurantName: string;
   contactPhone: string;
   creditLimit: number;
+  discountPercent?: number;
   active: boolean;
   notes?: string;
   regenerateVipToken?: boolean;

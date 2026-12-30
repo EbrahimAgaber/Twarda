@@ -11,41 +11,30 @@ import {
   Download,
   Copy,
   Check,
-  Sparkles,
-  RefreshCw,
-  MessageCircle,
-  Link2,
+  AlertTriangle,
+  Globe,
+  BookOpenCheck,
 } from 'lucide-react';
-import type { B2BOrder, CreditAccount, Lang, StoreConfig } from '../../../types/tawrida';
-import { formatSAR, normalizePhoneKey } from '../../../utils/tawridaLogic';
+import type { Lang, StoreConfig } from '../../../types/tawrida';
+import { isDevOrLocalUrl, resolvePublicBaseUrl } from '../../../utils/tawridaLogic';
 import type { QrPrintTarget } from './StoreQrPrintModal';
 
 interface AdminSettingsTabProps {
   config: StoreConfig;
   lang: Lang;
-  creditAccounts: CreditAccount[];
-  orders: B2BOrder[];
   onSaveConfig: (next: StoreConfig) => Promise<void>;
-  onUpsertCredit: (payload: {
-    id?: string;
-    restaurantName: string;
-    contactPhone: string;
-    creditLimit: number;
-    active: boolean;
-    notes?: string;
-    regenerateVipToken?: boolean;
-  }) => Promise<void>;
   onOpenQrPrint: (target: QrPrintTarget) => void;
+  onOpenCreditLedger?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
   config,
   lang,
-  creditAccounts,
-  orders,
   onSaveConfig,
-  onUpsertCredit,
   onOpenQrPrint,
+  onOpenCreditLedger,
+  onDirtyChange,
 }) => {
   const [draft, setDraft] = useState<StoreConfig>(config);
   const [dirty, setDirty] = useState(false);
@@ -53,22 +42,19 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
 
-  // Storefront QR preview state
-  const storeUrl = typeof window !== 'undefined' ? window.location.origin : 'https://tawrida.cloud.run';
+  // Storefront QR preview state (prefers configured publicStoreUrl over dev/local origin)
+  const storeUrl = useMemo(() => resolvePublicBaseUrl(draft), [draft.publicStoreUrl]);
+  const isDevHostUrl = useMemo(() => isDevOrLocalUrl(storeUrl), [storeUrl]);
   const [storeQrUrl, setStoreQrUrl] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // VIP Link generator state
-  const [vipName, setVipName] = useState('');
-  const [vipPhone, setVipPhone] = useState('');
-  const [vipLimit, setVipLimit] = useState('1000');
-  const [vipNotes, setVipNotes] = useState('');
-  const [vipBusy, setVipBusy] = useState(false);
-  const [vipError, setVipError] = useState('');
-  const [vipSuccessUrl, setVipSuccessUrl] = useState('');
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   useEffect(() => {
     let active = true;
+    setStoreQrUrl('');
     QRCode.toDataURL(storeUrl, {
       width: 512,
       margin: 2,
@@ -85,36 +71,6 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
       active = false;
     };
   }, [storeUrl]);
-
-  // Summarize restaurants from order history so the owner can grant VIP links in 1 tap
-  const restaurantTotals = useMemo(() => {
-    const map = new Map<
-      string,
-      { restaurantName: string; contactPhone: string; totalSpent: number; orderCount: number }
-    >();
-    for (const order of orders) {
-      if (order.status === 'cancelled') continue;
-      const key = normalizePhoneKey(order.contactPhone) || order.restaurantName.trim().toLowerCase();
-      if (!key) continue;
-      const prev = map.get(key);
-      if (prev) {
-        prev.totalSpent = Math.round((prev.totalSpent + (order.grandTotal || 0)) * 100) / 100;
-        prev.orderCount += 1;
-      } else {
-        map.set(key, {
-          restaurantName: order.restaurantName,
-          contactPhone: order.contactPhone,
-          totalSpent: Math.round((order.grandTotal || 0) * 100) / 100,
-          orderCount: 1,
-        });
-      }
-    }
-    return Array.from(map.values())
-      .sort((a, b) => b.totalSpent - a.totalSpent)
-      .slice(0, 8);
-  }, [orders]);
-
-  const buildVipUrl = (token?: string) => (token ? `${storeUrl}/?vip=${encodeURIComponent(token)}` : '');
 
   const handleCopyText = async (key: string, text: string) => {
     if (!text) return;
@@ -135,48 +91,6 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-  };
-
-  const handleGenerateVipLink = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setVipError('');
-    setVipSuccessUrl('');
-    const cleanName = vipName.trim();
-    const cleanPhone = vipPhone.trim();
-    const limitNum = Math.max(100, Number(vipLimit) || 1000);
-    if (!cleanName || !cleanPhone) {
-      setVipError(
-        lang === 'ar'
-          ? 'يرجى إدخال اسم المطعم ورقم الجوال.'
-          : 'Please enter both restaurant name and phone number.'
-      );
-      return;
-    }
-    setVipBusy(true);
-    try {
-      await onUpsertCredit({
-        restaurantName: cleanName,
-        contactPhone: cleanPhone,
-        creditLimit: limitNum,
-        active: true,
-        notes: vipNotes.trim() || undefined,
-      });
-      setVipName('');
-      setVipPhone('');
-      setVipLimit('1000');
-      setVipNotes('');
-      setVipSuccessUrl(cleanName);
-    } catch (err) {
-      setVipError(
-        err instanceof Error
-          ? err.message
-          : lang === 'ar'
-            ? 'تعذر إنشاء رابط VIP.'
-            : 'Could not generate VIP link.'
-      );
-    } finally {
-      setVipBusy(false);
-    }
   };
 
   // Sync external live updates only when the owner has no unsaved local edits
@@ -240,332 +154,29 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
 
   return (
     <div className="space-y-5" data-testid="admin-settings-tab">
-      {/* 1. VIP Credit Links Generator */}
-      <section
-        className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5"
-        data-testid="settings-vip-links-section"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
-          <div className="space-y-1">
-            <h2 className="text-base sm:text-lg font-extrabold text-[#0F2942] flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-[#F59E0B]" />
-              <span>
-                {lang === 'ar'
-                  ? 'روابط VIP للآجل الشهري (مخصص للمطاعم المعتمدة)'
-                  : 'VIP Monthly Credit Links'}
-              </span>
-            </h2>
-            <p className="text-xs text-slate-500">
+      {/* Compact redirect hint for VIP Links moved to Credit Ledger */}
+      {onOpenCreditLedger && (
+        <div className="bg-amber-50/70 border border-amber-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-amber-950 inline-flex items-center gap-2">
+            <BookOpenCheck className="w-4 h-4 text-[#D97706] shrink-0" />
+            <span>
               {lang === 'ar'
-                ? 'خيار الدفع الآجل مخفي تماماً عن المطاعم العادية ولا يظهر إلا للمطعم الذي يفتح رابطه الخاص (VIP) وبحد الطلبات المعتمد له.'
-                : 'Credited (monthly tab) checkout is completely hidden unless a restaurant opens its private VIP link, capped to its approved amount.'}
-            </p>
-          </div>
-        </div>
-
-        {/* Quick-select from restaurants that have ordered */}
-        {restaurantTotals.length > 0 && (
-          <div className="space-y-2">
-            <span className="block text-xs font-bold text-slate-600">
-              {lang === 'ar'
-                ? 'اختيار سريع من المطاعم التي طلبت سابقاً (مع إجمالي طلباتها):'
-                : 'Quick-select from ordering restaurants (with total spend):'}
+                ? 'تم نقل إدارة روابط VIP للآجل الشهري إلى تبويب دفتر الآجل لتجميعها في مكان واحد.'
+                : 'VIP monthly credit links now live in the Credit Ledger tab so everything is in one place.'}
             </span>
-            <div className="flex flex-wrap gap-2">
-              {restaurantTotals.map((r) => (
-                <button
-                  key={`${r.contactPhone}-${r.restaurantName}`}
-                  type="button"
-                  onClick={() => {
-                    setVipName(r.restaurantName);
-                    setVipPhone(r.contactPhone);
-                    setVipLimit(String(Math.max(1000, Math.ceil(r.totalSpent / 100) * 100)));
-                    setVipError('');
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-xs font-bold text-[#0F2942] cursor-pointer transition-colors"
-                >
-                  <span>{r.restaurantName}</span>
-                  <span className="text-[11px] font-extrabold text-[#059669] tabular-nums">
-                    ({formatSAR(r.totalSpent, lang)})
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Generate VIP Link Form */}
-        <form
-          onSubmit={handleGenerateVipLink}
-          className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end bg-[#F8FAFC] border border-slate-200 rounded-xl p-4"
-        >
-          <label className="block space-y-1 text-xs">
-            <span className="font-bold text-slate-700">
-              {lang === 'ar' ? 'اسم المطعم *' : 'Restaurant Name *'}
-            </span>
-            <input
-              type="text"
-              required
-              value={vipName}
-              onChange={(e) => setVipName(e.target.value)}
-              placeholder={lang === 'ar' ? 'مثال: مطعم النخيل' : 'e.g. Restaurant X'}
-              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm"
-              data-testid="vip-restaurant-name-input"
-            />
-          </label>
-
-          <label className="block space-y-1 text-xs">
-            <span className="font-bold text-slate-700">
-              {lang === 'ar' ? 'رقم الجوال *' : 'Phone Number *'}
-            </span>
-            <input
-              type="tel"
-              dir="ltr"
-              required
-              value={vipPhone}
-              onChange={(e) => setVipPhone(e.target.value)}
-              placeholder="05XXXXXXXX"
-              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm tabular-nums"
-              data-testid="vip-phone-input"
-            />
-          </label>
-
-          <label className="block space-y-1 text-xs">
-            <span className="font-bold text-slate-700">
-              {lang === 'ar' ? 'إجمالي سقف الآجل (ر.س) *' : 'Approved Credit Limit (SAR) *'}
-            </span>
-            <input
-              type="number"
-              min="100"
-              step="100"
-              required
-              value={vipLimit}
-              onChange={(e) => setVipLimit(e.target.value)}
-              placeholder="1000"
-              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold tabular-nums"
-              data-testid="vip-limit-input"
-            />
-          </label>
-
+          </span>
           <button
-            type="submit"
-            disabled={vipBusy}
-            className="inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl bg-[#0F2942] hover:bg-[#173A5C] disabled:opacity-50 text-white text-xs sm:text-sm font-bold cursor-pointer min-h-[44px]"
-            data-testid="generate-vip-link-btn"
+            type="button"
+            onClick={onOpenCreditLedger}
+            className="px-3 py-1.5 rounded-lg bg-[#0F2942] hover:bg-[#173A5C] text-white font-bold cursor-pointer shrink-0"
+            data-testid="settings-open-credit-ledger-btn"
           >
-            <Link2 className="w-4 h-4 text-[#F59E0B]" />
-            <span>
-              {vipBusy
-                ? lang === 'ar'
-                  ? 'جاري الإنشاء...'
-                  : 'Generating...'
-                : lang === 'ar'
-                  ? 'إنشاء رابط VIP'
-                  : 'Generate VIP Link'}
-            </span>
+            {lang === 'ar' ? 'فتح دفتر الآجل' : 'Open Credit Ledger'}
           </button>
+        </div>
+      )}
 
-          <label className="block space-y-1 text-xs sm:col-span-4">
-            <span className="font-bold text-slate-700">
-              {lang === 'ar' ? 'ملاحظة داخلية (اختياري)' : 'Internal Note (optional)'}
-            </span>
-            <input
-              type="text"
-              value={vipNotes}
-              onChange={(e) => setVipNotes(e.target.value)}
-              placeholder={
-                lang === 'ar'
-                  ? 'مثال: معتمد بعد وصول طلباته إلى 1000 ر.س'
-                  : 'e.g. Granted VIP after reaching 1,000 SAR order total'
-              }
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs"
-            />
-          </label>
-        </form>
-
-        {vipError && (
-          <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{vipError}</span>
-          </div>
-        )}
-
-        {vipSuccessUrl && (
-          <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-[#059669]" />
-            <span>
-              {lang === 'ar'
-                ? `تم إنشاء رابط VIP بنجاح لمطعم "${vipSuccessUrl}" — يمكنك نسخه أو إرساله عبر الواتساب أدناه.`
-                : `VIP link generated for "${vipSuccessUrl}" — copy or share via WhatsApp below.`}
-            </span>
-          </div>
-        )}
-
-        {/* Active / Generated VIP Links List */}
-        {creditAccounts.length > 0 ? (
-          <div className="space-y-2.5">
-            {creditAccounts.map((acc) => {
-              const vipUrl = buildVipUrl(acc.vipToken);
-              const remaining = Math.max(0, acc.creditLimit - acc.currentBalance);
-              const cleanWaPhone = normalizePhoneKey(acc.contactPhone);
-              const waMessage =
-                lang === 'ar'
-                  ? `مرحباً ${acc.restaurantName}، تم تفعيل رابط VIP الخاص بكم في توريدة مع صلاحية الطلب بالآجل حتى ${formatSAR(acc.creditLimit, 'ar')}:\n${vipUrl}`
-                  : `Hello ${acc.restaurantName}, your Tawrida VIP ordering link with ${formatSAR(acc.creditLimit, 'en')} monthly credit is ready:\n${vipUrl}`;
-              const waHref = cleanWaPhone
-                ? `https://wa.me/${cleanWaPhone}?text=${encodeURIComponent(waMessage)}`
-                : `https://wa.me/?text=${encodeURIComponent(waMessage)}`;
-
-              return (
-                <div
-                  key={acc.id}
-                  className={`p-3.5 rounded-xl border flex flex-col gap-2.5 ${
-                    acc.active
-                      ? 'bg-white border-slate-200'
-                      : 'bg-slate-50 border-slate-200 opacity-75'
-                  }`}
-                  data-testid={`settings-vip-row-${acc.id}`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[11px] font-extrabold">
-                        VIP
-                      </span>
-                      <span className="font-extrabold text-sm text-[#0F2942]">
-                        {acc.restaurantName}
-                      </span>
-                      <span className="text-xs text-slate-500 tabular-nums" dir="ltr">
-                        {acc.contactPhone}
-                      </span>
-                      {!acc.active && (
-                        <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[11px] font-bold">
-                          {lang === 'ar' ? 'موقوف' : 'Suspended'}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs font-bold tabular-nums text-slate-600">
-                      {lang === 'ar' ? 'الحد:' : 'Limit:'}{' '}
-                      <span className="text-[#0F2942]">{formatSAR(acc.creditLimit, lang)}</span> ·{' '}
-                      {lang === 'ar' ? 'المتبقي:' : 'Left:'}{' '}
-                      <span className="text-[#059669]">{formatSAR(remaining, lang)}</span>
-                    </div>
-                  </div>
-
-                  {vipUrl && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        readOnly
-                        dir="ltr"
-                        value={vipUrl}
-                        onFocus={(e) => e.currentTarget.select()}
-                        className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-latin text-slate-700"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleCopyText(acc.id, vipUrl)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold cursor-pointer"
-                      >
-                        {copiedKey === acc.id ? (
-                          <Check className="w-3.5 h-3.5" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {copiedKey === acc.id
-                            ? lang === 'ar'
-                              ? 'تم النسخ'
-                              : 'Copied'
-                            : lang === 'ar'
-                              ? 'نسخ'
-                              : 'Copy'}
-                        </span>
-                      </button>
-                      <a
-                        href={waHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 text-xs font-bold"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenQrPrint({
-                            url: vipUrl,
-                            labelAr: `رابط VIP — ${acc.restaurantName}`,
-                            labelEn: `VIP Link — ${acc.restaurantName}`,
-                            vipRestaurantName: acc.restaurantName,
-                            vipCreditLimit: acc.creditLimit,
-                            initialFormat: 'a4',
-                          })
-                        }
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-[#0F2942] text-xs font-bold cursor-pointer"
-                      >
-                        <QrCode className="w-3.5 h-3.5 text-[#059669]" />
-                        <span>{lang === 'ar' ? 'طباعة QR' : 'Print QR'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void onUpsertCredit({
-                            id: acc.id,
-                            restaurantName: acc.restaurantName,
-                            contactPhone: acc.contactPhone,
-                            creditLimit: acc.creditLimit,
-                            active: acc.active,
-                            notes: acc.notes,
-                            regenerateVipToken: true,
-                          })
-                        }
-                        title={lang === 'ar' ? 'تجديد الرابط (يلغي الرابط السابق)' : 'Regenerate link (revokes old link)'}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 text-xs font-bold cursor-pointer"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">
-                          {lang === 'ar' ? 'تجديد' : 'Rotate'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void onUpsertCredit({
-                            id: acc.id,
-                            restaurantName: acc.restaurantName,
-                            contactPhone: acc.contactPhone,
-                            creditLimit: acc.creditLimit,
-                            active: !acc.active,
-                            notes: acc.notes,
-                          })
-                        }
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 text-xs font-bold cursor-pointer"
-                      >
-                        {acc.active
-                          ? lang === 'ar'
-                            ? 'إيقاف'
-                            : 'Pause'
-                          : lang === 'ar'
-                            ? 'تفعيل'
-                            : 'Resume'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="text-xs text-slate-500 text-center py-2">
-            {lang === 'ar'
-              ? 'لم يتم إنشاء أي رابط VIP بعد. أدخل اسم المطعم ورقم الجوال وسقف الآجل (مثلاً 1000 ر.س) أعلاه.'
-              : 'No VIP links yet. Enter a restaurant name, phone, and approved credit limit (e.g. 1,000 SAR) above.'}
-          </p>
-        )}
-      </section>
-
-      {/* 2. Storefront QR Code & Printable Distribution (A4 / Standee) */}
+      {/* 1. Storefront QR Code & Printable Distribution (A4 / Standee) */}
       <section
         className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
         data-testid="settings-qr-section"
@@ -663,6 +274,83 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
             </div>
           )}
         </div>
+
+        {/* Live Encoded Public Storefront URL Control */}
+        <div className="pt-3 border-t border-slate-100 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="public-store-url-input"
+              className="font-bold text-[#0F2942] inline-flex items-center gap-1.5"
+            >
+              <Globe className="w-3.5 h-3.5 text-[#059669]" />
+              <span>
+                {lang === 'ar'
+                  ? 'رابط المتجر العام لرموز QR والروابط المشتركة'
+                  : 'Public Storefront URL (used in QR codes & shared links)'}
+              </span>
+            </label>
+            <span className="font-latin text-[11px] font-bold text-[#059669]" dir="ltr">
+              {storeUrl}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id="public-store-url-input"
+              type="url"
+              dir="ltr"
+              value={draft.publicStoreUrl || ''}
+              onChange={(e) => updateDraft({ publicStoreUrl: e.target.value })}
+              placeholder={
+                lang === 'ar'
+                  ? 'مثال: https://your-store.com (اتركه فارغاً لاستخدام الرابط الحالي)'
+                  : 'e.g. https://your-store.com (leave blank to use current host)'
+              }
+              className="flex-1 min-w-[240px] px-3.5 py-2 rounded-xl border border-slate-300 bg-[#F8FAFC] text-sm font-latin"
+              data-testid="public-store-url-input"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                setSaving(true);
+                setError('');
+                try {
+                  await onSaveConfig({ ...draft, updatedAt: new Date().toISOString() });
+                  setDirty(false);
+                  setSaved(true);
+                  window.setTimeout(() => setSaved(false), 2500);
+                } catch (err) {
+                  setError(
+                    err instanceof Error
+                      ? err.message
+                      : lang === 'ar'
+                        ? 'تعذر حفظ الرابط العام.'
+                        : 'Failed to save public URL.'
+                  );
+                } finally {
+                  setSaving(false);
+                }
+              }}
+              disabled={saving}
+              className="px-4 py-2 rounded-xl bg-[#0F2942] hover:bg-[#173A5C] disabled:opacity-50 text-white text-xs font-bold cursor-pointer min-h-[38px]"
+              data-testid="save-public-url-btn"
+            >
+              {lang === 'ar' ? 'حفظ الرابط وتحديث QR' : 'Save URL & Refresh QR'}
+            </button>
+          </div>
+          {isDevHostUrl && (
+            <div
+              className="flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 font-bold"
+              data-testid="settings-dev-url-warning"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                {lang === 'ar'
+                  ? 'الرابط الحالي خاص ببيئة التطوير (ais-dev أو localhost). أدخل رابط المتجر العام/المنشور أعلاه قبل طباعة ملصقات QR أو إرسال روابط VIP للعملاء.'
+                  : 'Currently encoding a dev/local URL (ais-dev or localhost). Enter your published/shared storefront URL above before printing QR posters or sending VIP links.'}
+              </span>
+            </div>
+          )}
+        </div>
       </section>
 
       {/* 3. General Store Configuration Form */}
@@ -700,8 +388,35 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
         </div>
       )}
 
-      {/* Cutoff & Banner Section */}
+      {/* Brand Identity & Cutoff Schedule */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+        <label className="block space-y-1">
+          <span className="font-bold text-slate-700">
+            {lang === 'ar' ? 'اسم المتجر (عربي)' : 'Store Name (Arabic)'}
+          </span>
+          <input
+            type="text"
+            value={draft.storeNameAr}
+            onChange={(e) => updateDraft({ storeNameAr: e.target.value })}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold"
+            data-testid="store-name-ar-input"
+          />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="font-bold text-slate-700">
+            {lang === 'ar' ? 'اسم المتجر (إنجليزي)' : 'Store Name (English)'}
+          </span>
+          <input
+            type="text"
+            dir="ltr"
+            value={draft.storeNameEn}
+            onChange={(e) => updateDraft({ storeNameEn: e.target.value })}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold"
+            data-testid="store-name-en-input"
+          />
+        </label>
+
         <label className="block space-y-1">
           <span className="font-bold text-slate-700">
             {lang === 'ar' ? 'وقت إغلاق الطلبات اليومي (24 ساعة)' : 'Daily Cutoff Time (24h)'}

@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { RotateCcw, Phone, ArrowLeft, ArrowRight, CheckCircle2 } from 'lucide-react';
 import type { Lang } from '../../types/tawrida';
 import { formatSAR } from '../../utils/tawridaLogic';
+import type { ShopperLang } from '../../utils/shopperI18n';
+import { getLocalizedProductName } from '../../utils/productI18n';
 
 export interface RepeatableOrderSummary {
   orderNumber: string;
@@ -13,6 +15,7 @@ export interface RepeatableOrderSummary {
 
 interface RepeatLastOrderBarProps {
   lang: Lang;
+  shopperLang?: ShopperLang;
   lastOrder: RepeatableOrderSummary | null;
   savedPhone: string;
   onRepeatOrder: (order: RepeatableOrderSummary) => number;
@@ -21,11 +24,13 @@ interface RepeatLastOrderBarProps {
 
 export const RepeatLastOrderBar: React.FC<RepeatLastOrderBarProps> = ({
   lang,
+  shopperLang,
   lastOrder,
   savedPhone,
   onRepeatOrder,
   onLookupByPhone,
 }) => {
+  const activeLang: ShopperLang = shopperLang || lang;
   const [phoneInput, setPhoneInput] = useState(savedPhone || '');
   const [searching, setSearching] = useState(false);
   const [lookupError, setLookupError] = useState('');
@@ -78,7 +83,7 @@ export const RepeatLastOrderBar: React.FC<RepeatLastOrderBarProps> = ({
     const itemCount = lastOrder.items.reduce((sum, item) => sum + item.quantity, 0);
     const previewNames = lastOrder.items
       .slice(0, 3)
-      .map((item) => (lang === 'ar' ? item.nameAr : item.nameEn))
+      .map((item) => getLocalizedProductName(item, activeLang))
       .join(' · ');
 
     return (

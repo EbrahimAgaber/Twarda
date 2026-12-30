@@ -8,6 +8,7 @@ import {
   CatalogCategory,
   CreditAccount,
   CreditLedgerEntry,
+  DriverAccessStatus,
   PantryListItem,
   PaymentMethod,
   RestaurantKitchenList,
@@ -20,10 +21,13 @@ import {
   AdjustedOrderItemInput,
   calculateAuthoritativeOrder,
   evaluateCutoffStatus,
+  isValidDriverPin,
   isValidSaudiPhone,
+  normalizeArabicDigits,
   normalizePhoneKey,
   recalculateAdjustedOrder,
   sanitizeBulkTiers,
+  sanitizeDiscountPercent,
   slugifyCategoryId,
 } from '../utils/tawridaLogic';
 import { computeRestaurantOrderHistory } from '../utils/kitchenListLogic';
@@ -48,6 +52,15 @@ import {
 const OWNER_ADMIN_EMAIL = 'gaberibra48@gmail.com';
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'tawrida-db.json');
+const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
+
+interface DriverAccessCredential {
+  enabled: boolean;
+  token: string;
+  pinSalt: string;
+  pinHash: string;
+  updatedAt: string;
+}
 
 interface TawridaDatabase {
   version: string;
@@ -57,6 +70,7 @@ interface TawridaDatabase {
   creditAccounts: CreditAccount[];
   kitchenLists: Record<string, RestaurantKitchenList>;
   adminCredential?: ClaimedAdminCredential;
+  driverAccess?: DriverAccessCredential;
   sessionSecret?: string;
   updatedAt: string;
 }
@@ -217,6 +231,13 @@ function readDb(): TawridaDatabase {
                 ? parsed.kitchenLists
                 : {},
             adminCredential: parsed.adminCredential,
+            driverAccess:
+              parsed.driverAccess &&
+              typeof parsed.driverAccess === 'object' &&
+              typeof parsed.driverAccess.token === 'string' &&
+              typeof parsed.driverAccess.pinHash === 'string'
+                ? parsed.driverAccess
+                : undefined,
             sessionSecret: parsed.sessionSecret || sessionSigningSecret,
             updatedAt: parsed.updatedAt || new Date().toISOString(),
           };
@@ -336,6 +357,134 @@ export function verifyAdminBearerToken(req: IncomingMessage): boolean {
   } catch {
     return false;
   }
+}
+
+function buildDriverAccessStatus(db: TawridaDatabase): DriverAccessStatus {
+  const access = db.driverAccess;
+  if (!access || !access.token || !access.pinHash) {
+    return { enabled: false, hasPin: false };
+  }
+  return {
+    enabled: Boolean(access.enabled),
+    hasPin: true,
+    sharePath: access.enabled ? `/driver?token=${encodeURIComponent(access.token)}` : undefined,
+    updatedAt: access.updatedAt,
+  };
+}
+
+function issueDriverBearerToken(tokenVersion: string): string {
+  const payloadObj = {
+    role: 'driver',
+    ver: tokenVersion,
+    exp: Date.now() + 12 * 60 * 60 * 1000, // 12h shift session
+  };
+  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', sessionSigningSecret)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyDriverBearerToken(req: IncomingMessage, db: TawridaDatabase): boolean {
+  const access = db.driverAccess;
+  if (!access || !access.enabled || !access.token) return false;
+  const raw = req.headers['authorization'];
+  const header = Array.isArray(raw) ? raw[0] : raw || '';
+  if (!header.startsWith('Bearer ')) return false;
+  const token = header.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', sessionSigningSecret)
+    .update(payload)
+    .digest('base64url');
+  if (!timingSafeStringEqual(sig, expectedSig)) return false;
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as {
+      role?: string;
+      ver?: string;
+      exp?: number;
+    };
+    return (
+      decoded.role === 'driver' &&
+      typeof decoded.ver === 'string' &&
+      timingSafeStringEqual(decoded.ver, access.token) &&
+      typeof decoded.exp === 'number' &&
+      decoded.exp > Date.now()
+    );
+  } catch {
+    return false;
+  }
+}
+
+const ALLOWED_UPLOAD_IMAGE_MIME: Record<string, string> = {
+  jpeg: 'jpg',
+  jpg: 'jpg',
+  png: 'png',
+  webp: 'webp',
+};
+
+function saveDataUrlToUploads(dataUrl: string, prefix: 'receipt' | 'proof'): string | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const trimmed = dataUrl.trim();
+  const match = trimmed.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+
+  const subtype = match[1].toLowerCase();
+  const ext = ALLOWED_UPLOAD_IMAGE_MIME[subtype];
+  if (!ext) return null;
+
+  const cleanBase64 = match[2].replace(/\s+/g, '');
+  const buffer = Buffer.from(cleanBase64, 'base64');
+  // Strict cap: 2 MB decoded image
+  if (buffer.length === 0 || buffer.length > 2 * 1024 * 1024) {
+    return null;
+  }
+
+  const safePrefix = prefix === 'receipt' ? 'receipt' : 'proof';
+  const randName = `${safePrefix}_${Date.now().toString(36)}_${crypto.randomBytes(8).toString('hex')}.${ext}`;
+  try {
+    if (!fs.existsSync(UPLOADS_DIR)) {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    }
+    const resolved = path.resolve(UPLOADS_DIR, randName);
+    const boundary = UPLOADS_DIR.endsWith(path.sep) ? UPLOADS_DIR : `${UPLOADS_DIR}${path.sep}`;
+    if (!resolved.startsWith(boundary)) return null;
+    fs.writeFileSync(resolved, buffer);
+    return `/uploads/${randName}`;
+  } catch (err) {
+    console.warn('Upload disk write error:', err);
+    return null;
+  }
+}
+
+function sanitizeImageUrlOrSave(
+  raw: string,
+  prefix: 'receipt' | 'proof'
+): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('data:image/')) {
+    return saveDataUrlToUploads(trimmed, prefix);
+  }
+  if (trimmed.startsWith('/uploads/') && !trimmed.includes('..')) {
+    return trimmed.slice(0, 300);
+  }
+  return sanitizeSafeUrl(trimmed) || null;
+}
+
+function buildPublicDriverConfig(config: StoreConfig) {
+  return {
+    storeNameAr: config.storeNameAr,
+    storeNameEn: config.storeNameEn,
+    cityAr: config.cityAr,
+    cityEn: config.cityEn,
+    deliveryTime: config.deliveryTime,
+    whatsappNumber: config.whatsappNumber,
+    supportPhone: config.supportPhone,
+  };
 }
 
 /**
@@ -475,11 +624,382 @@ export async function handleTawridaApiRequest(
               0,
               Math.round((matchingAccount.creditLimit - matchingAccount.currentBalance) * 100) / 100
             ),
+            discountPercent: sanitizeDiscountPercent(matchingAccount.discountPercent),
             active: matchingAccount.active,
             ledger: (matchingAccount.ledger || []).slice(0, 20),
           }
         : null,
     });
+    return true;
+  }
+
+  // 1c. POST /api/tawrida/customer-claim (Buyer reports missing/damaged/wrong-qty item on a matching phone + orderNumber)
+  if (pathname === '/api/tawrida/customer-claim' && method === 'POST') {
+    if (!checkRateLimit(`claim:${clientIp}`, 15, 60_000)) {
+      sendJson(res, 429, {
+        success: false,
+        error: 'تم تجاوز الحد المسموح. يرجى المحاولة بعد دقيقة.',
+      });
+      return true;
+    }
+    try {
+      const body = JSON.parse((await readBody(req)) || '{}') as {
+        orderNumber?: string;
+        contactPhone?: string;
+        reason?: string;
+        note?: string;
+      };
+      const normPhone = normalizePhoneKey(String(body.contactPhone || ''));
+      const cleanOrderNumber = String(body.orderNumber || '').trim();
+      if (!normPhone || normPhone.length < 9 || !cleanOrderNumber) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'بيانات الطلب أو رقم الجوال غير مكتملة.',
+        });
+        return true;
+      }
+      const db = readDb();
+      const idx = db.orders.findIndex(
+        (o) =>
+          o.orderNumber.toLowerCase() === cleanOrderNumber.toLowerCase() &&
+          normalizePhoneKey(o.contactPhone) === normPhone
+      );
+      if (idx < 0) {
+        sendJson(res, 404, {
+          success: false,
+          error: 'لم يتم العثور على طلب مطابق لهذا الرقم.',
+        });
+        return true;
+      }
+      const existing = db.orders[idx];
+      if (existing.status === 'cancelled') {
+        sendJson(res, 400, {
+          success: false,
+          error: 'لا يمكن رفع بلاغ على طلب ملغي.',
+        });
+        return true;
+      }
+      const allowedReasons = ['missing', 'damaged', 'wrong_qty', 'other'] as const;
+      const reason = allowedReasons.includes(body.reason as (typeof allowedReasons)[number])
+        ? (body.reason as (typeof allowedReasons)[number])
+        : 'missing';
+      const note = String(body.note || '').trim().slice(0, 400);
+      if (!note) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'يرجى كتابة وصف مختصر للنقص أو التلف.',
+        });
+        return true;
+      }
+      const nowIso = new Date().toISOString();
+      const updated: B2BOrder = {
+        ...existing,
+        deliveryClaim: {
+          status: 'open',
+          reason,
+          note,
+          reportedAt: nowIso,
+        },
+        updatedAt: nowIso,
+      };
+      db.orders[idx] = updated;
+      await persistDb(db);
+      await saveOrderToCloud(updated);
+      sendJson(res, 200, { success: true, order: updated });
+      return true;
+    } catch {
+      sendJson(res, 400, { success: false, error: 'تعذر تسجيل البلاغ الآن.' });
+      return true;
+    }
+  }
+
+  // 1c. POST /api/tawrida/customer-receipt (Public rate-limited bank transfer receipt photo upload)
+  if (pathname === '/api/tawrida/customer-receipt' && method === 'POST') {
+    if (!checkRateLimit(`receipt:${clientIp}`, 15, 60_000)) {
+      sendJson(res, 429, {
+        success: false,
+        error: 'تم تجاوز الحد المسموح. يرجى المحاولة بعد دقيقة.',
+      });
+      return true;
+    }
+    try {
+      const body = JSON.parse((await readBody(req, 3.2 * 1024 * 1024)) || '{}') as {
+        orderNumber?: string;
+        contactPhone?: string;
+        imageDataUrl?: string;
+      };
+      const normPhone = normalizePhoneKey(String(body.contactPhone || ''));
+      const cleanOrderNumber = String(body.orderNumber || '').trim();
+      const imageDataUrl = String(body.imageDataUrl || '').trim();
+      if (!normPhone || normPhone.length < 9 || !cleanOrderNumber || !imageDataUrl) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'بيانات الطلب أو رقم الجوال أو صورة الإيصال غير مكتملة.',
+        });
+        return true;
+      }
+      const db = readDb();
+      const idx = db.orders.findIndex(
+        (o) =>
+          o.orderNumber.toLowerCase() === cleanOrderNumber.toLowerCase() &&
+          normalizePhoneKey(o.contactPhone) === normPhone
+      );
+      if (idx < 0) {
+        sendJson(res, 404, {
+          success: false,
+          error: 'لم يتم العثور على طلب مطابق لهذا الرقم.',
+        });
+        return true;
+      }
+      const existing = db.orders[idx];
+      if (existing.status === 'cancelled') {
+        sendJson(res, 400, {
+          success: false,
+          error: 'لا يمكن رفع إيصال لطلب ملغي.',
+        });
+        return true;
+      }
+      if (existing.paymentMethod !== 'bank_transfer') {
+        sendJson(res, 400, {
+          success: false,
+          error: 'رفع إيصال التحويل متاح فقط لطلبات التحويل البنكي.',
+        });
+        return true;
+      }
+      const savedUrl = saveDataUrlToUploads(imageDataUrl, 'receipt');
+      if (!savedUrl) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'صيغة الصورة غير مدعومة أو حجمها كبير جداً (JPG / PNG / WebP حتى 2 ميجابايت).',
+        });
+        return true;
+      }
+      const nowIso = new Date().toISOString();
+      const updated: B2BOrder = {
+        ...existing,
+        bankReceiptUrl: savedUrl,
+        bankReceiptUploadedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      db.orders[idx] = updated;
+      await persistDb(db);
+      await saveOrderToCloud(updated);
+      sendJson(res, 200, { success: true, order: updated });
+      return true;
+    } catch {
+      sendJson(res, 400, { success: false, error: 'تعذر حفظ إيصال التحويل حالياً.' });
+      return true;
+    }
+  }
+
+  // =========================================================================
+  // STANDALONE PIN-PROTECTED DRIVER PORTAL ROUTES (Strictly scoped to driver role)
+  // =========================================================================
+
+  // POST /api/tawrida/driver/unlock
+  if (pathname === '/api/tawrida/driver/unlock' && method === 'POST') {
+    if (!checkRateLimit(`driver-unlock:${clientIp}`, 10, 5 * 60_000)) {
+      sendJson(res, 429, {
+        success: false,
+        error: 'محاولات كثيرة جداً. يرجى الانتظار 5 دقائق.',
+      });
+      return true;
+    }
+    try {
+      const body = JSON.parse((await readBody(req)) || '{}') as {
+        token?: string;
+        pin?: string;
+      };
+      const db = readDb();
+      const access = db.driverAccess;
+      if (!access || !access.enabled || !access.token || !access.pinHash || !access.pinSalt) {
+        sendJson(res, 403, {
+          success: false,
+          error: 'رابط المندوب غير مفعل حالياً. يرجى التواصل مع الإدارة.',
+        });
+        return true;
+      }
+      const reqToken = String(body.token || '').trim();
+      const reqPin = normalizeArabicDigits(String(body.pin || '')).trim();
+      if (!reqToken || !isValidDriverPin(reqPin)) {
+        sendJson(res, 401, {
+          success: false,
+          error: 'الرابط أو رمز PIN غير صحيح.',
+        });
+        return true;
+      }
+      const tokenMatches = timingSafeStringEqual(reqToken, access.token);
+      const pinMatches = verifyScryptPasscode(reqPin, {
+        salt: access.pinSalt,
+        hash: access.pinHash,
+        claimedAt: access.updatedAt,
+      });
+      if (!tokenMatches || !pinMatches) {
+        sendJson(res, 401, {
+          success: false,
+          error: 'الرابط أو رمز PIN غير صحيح.',
+        });
+        return true;
+      }
+      const sessionToken = issueDriverBearerToken(access.token);
+      sendJson(res, 200, {
+        success: true,
+        token: sessionToken,
+        config: buildPublicDriverConfig(db.config),
+      });
+      return true;
+    } catch {
+      sendJson(res, 400, { success: false, error: 'تعذر التحقق من رمز المندوب.' });
+      return true;
+    }
+  }
+
+  // Protected /api/tawrida/driver/* endpoints
+  if (pathname.startsWith('/api/tawrida/driver/')) {
+    const db = readDb();
+    if (!verifyDriverBearerToken(req, db)) {
+      sendJson(res, 401, {
+        success: false,
+        error: 'انتهت جلسة المندوب أو تم إيقاف الرابط. يرجى إعادة إدخال رمز PIN.',
+      });
+      return true;
+    }
+
+    // GET /api/tawrida/driver/orders
+    if (pathname === '/api/tawrida/driver/orders' && method === 'GET') {
+      const driverOrders = db.orders
+        .filter((o) => o.status !== 'cancelled')
+        .map((o) => ({
+          id: o.id,
+          orderNumber: o.orderNumber,
+          restaurantName: o.restaurantName,
+          contactPhone: o.contactPhone,
+          deliveryAddress: o.deliveryAddress,
+          gpsUrl: o.gpsUrl,
+          deliveryNote: o.deliveryNote,
+          paymentMethod: o.paymentMethod,
+          paymentStatus: o.paymentStatus,
+          status: o.status,
+          items: o.items,
+          itemsSummary: o.itemsSummary,
+          subtotal: o.subtotal,
+          discountPercent: o.discountPercent,
+          discountAmount: o.discountAmount,
+          deliveryFee: o.deliveryFee,
+          vatAmount: o.vatAmount,
+          grandTotal: o.grandTotal,
+          cutoffBatchDate: o.cutoffBatchDate,
+          adjustmentNote: o.adjustmentNote,
+          adjustedAt: o.adjustedAt,
+          deliveryProofUrl: o.deliveryProofUrl,
+          deliveredAt: o.deliveredAt,
+          createdAt: o.createdAt,
+          updatedAt: o.updatedAt,
+        }));
+      sendJson(res, 200, {
+        success: true,
+        config: buildPublicDriverConfig(db.config),
+        orders: driverOrders,
+      });
+      return true;
+    }
+
+    // POST /api/tawrida/driver/upload-proof
+    if (pathname === '/api/tawrida/driver/upload-proof' && method === 'POST') {
+      try {
+        const body = JSON.parse((await readBody(req, 3.2 * 1024 * 1024)) || '{}') as {
+          imageDataUrl?: string;
+        };
+        const savedUrl = saveDataUrlToUploads(String(body.imageDataUrl || ''), 'proof');
+        if (!savedUrl) {
+          sendJson(res, 400, {
+            success: false,
+            error: 'صيغة الصورة غير مدعومة أو حجمها كبير جداً (JPG / PNG / WebP حتى 2 ميجابايت).',
+          });
+          return true;
+        }
+        sendJson(res, 200, { success: true, url: savedUrl });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر رفع صورة إثبات التسليم.' });
+        return true;
+      }
+    }
+
+    // PATCH /api/tawrida/driver/orders/:id (strict field allowlist for drivers)
+    if (pathname.startsWith('/api/tawrida/driver/orders/') && method === 'PATCH') {
+      try {
+        const orderId = safeDecodeURIComponent(pathname.slice('/api/tawrida/driver/orders/'.length));
+        if (!orderId) {
+          sendJson(res, 400, { success: false, error: 'معرف الطلب غير صالح.' });
+          return true;
+        }
+        const idx = db.orders.findIndex((o) => o.id === orderId);
+        if (idx < 0) {
+          sendJson(res, 404, { success: false, error: 'الطلب غير موجود.' });
+          return true;
+        }
+        const existing = db.orders[idx];
+        if (existing.status === 'cancelled') {
+          sendJson(res, 400, { success: false, error: 'لا يمكن تحديث طلب ملغي.' });
+          return true;
+        }
+        const body = JSON.parse((await readBody(req, 3.2 * 1024 * 1024)) || '{}') as {
+          status?: string;
+          paymentStatus?: string;
+          deliveryProofUrl?: string | null;
+        };
+
+        const nowIso = new Date().toISOString();
+        let nextStatus = existing.status;
+        if (body.status === 'out_for_delivery' || body.status === 'delivered') {
+          nextStatus = body.status;
+        }
+
+        let nextPaymentStatus = existing.paymentStatus;
+        if (body.paymentStatus === 'paid' && existing.paymentMethod === 'cod') {
+          nextPaymentStatus = 'paid';
+        } else if (body.paymentStatus === 'on_tab' && existing.paymentMethod === 'monthly_tab') {
+          nextPaymentStatus = 'on_tab';
+        }
+
+        let nextProofUrl = existing.deliveryProofUrl;
+        if (body.deliveryProofUrl === null || body.deliveryProofUrl === '') {
+          nextProofUrl = undefined;
+        } else if (typeof body.deliveryProofUrl === 'string') {
+          const validated = sanitizeImageUrlOrSave(body.deliveryProofUrl, 'proof');
+          if (!validated) {
+            sendJson(res, 400, { success: false, error: 'رابط صورة الإثبات غير صالح.' });
+            return true;
+          }
+          nextProofUrl = validated;
+        }
+
+        const updated: B2BOrder = {
+          ...existing,
+          status: nextStatus,
+          paymentStatus: nextPaymentStatus,
+          ...(nextProofUrl ? { deliveryProofUrl: nextProofUrl } : { deliveryProofUrl: undefined }),
+          ...(nextStatus === 'delivered'
+            ? { deliveredAt: existing.deliveredAt || nowIso }
+            : {}),
+          updatedAt: nowIso,
+        };
+        if (!nextProofUrl) {
+          delete updated.deliveryProofUrl;
+        }
+        db.orders[idx] = updated;
+        await persistDb(db);
+        await saveOrderToCloud(updated);
+        sendJson(res, 200, { success: true, order: updated });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر تحديث حالة التوصيل.' });
+        return true;
+      }
+    }
+
+    sendJson(res, 404, { success: false, error: 'المسار غير موجود.' });
     return true;
   }
 
@@ -586,6 +1106,7 @@ export async function handleTawridaApiRequest(
       creditLimit: acc.creditLimit,
       currentBalance: acc.currentBalance,
       remainingCredit: Math.max(0, Math.round((acc.creditLimit - acc.currentBalance) * 100) / 100),
+      discountPercent: sanitizeDiscountPercent(acc.discountPercent),
     });
     return true;
   }
@@ -660,8 +1181,19 @@ export async function handleTawridaApiRequest(
         return true;
       }
 
-      // Server-side price, MOQ, stock, delivery fee, and ZATCA VAT calculation
-      const calc = calculateAuthoritativeOrder(body.items || [], db.products, db.config);
+      // Resolve active VIP account if a valid VIP link token is provided (for discount & optional monthly_tab)
+      const matchedVipAccount =
+        vipToken && vipToken.length >= 8
+          ? db.creditAccounts.find(
+              (a) => a.active && Boolean(a.vipToken) && a.vipToken === vipToken
+            )
+          : undefined;
+      const vipDiscountPercent = sanitizeDiscountPercent(matchedVipAccount?.discountPercent);
+
+      // Server-side price, MOQ, stock, VIP discount, delivery fee, and ZATCA VAT calculation
+      const calc = calculateAuthoritativeOrder(body.items || [], db.products, db.config, {
+        discountPercent: vipDiscountPercent,
+      });
       if (!calc.valid) {
         sendJson(res, 400, { success: false, error: calc.errorAr || 'بيانات الطلب غير صالحة.' });
         return true;
@@ -677,9 +1209,7 @@ export async function handleTawridaApiRequest(
           });
           return true;
         }
-        creditAccount = db.creditAccounts.find(
-          (a) => a.active && Boolean(a.vipToken) && a.vipToken === vipToken
-        );
+        creditAccount = matchedVipAccount;
         if (!creditAccount) {
           sendJson(res, 403, {
             success: false,
@@ -753,6 +1283,9 @@ export async function handleTawridaApiRequest(
         items: calc.items,
         itemsSummary: calc.itemsSummary,
         subtotal: calc.subtotal,
+        ...(calc.discountPercent > 0
+          ? { discountPercent: calc.discountPercent, discountAmount: calc.discountAmount }
+          : {}),
         deliveryFee: calc.deliveryFee,
         vatAmount: calc.vatAmount,
         grandTotal: calc.grandTotal,
@@ -932,8 +1465,84 @@ export async function handleTawridaApiRequest(
         orders: db.orders,
         creditAccounts: db.creditAccounts,
         kitchenLists: db.kitchenLists || {},
+        driverAccessStatus: buildDriverAccessStatus(db),
       });
       return true;
+    }
+
+    // POST /api/tawrida/admin/driver-access (Configure, rotate, or disable PIN-protected driver link)
+    if (pathname === '/api/tawrida/admin/driver-access' && method === 'POST') {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as {
+          action?: 'setup' | 'rotate' | 'disable';
+          pin?: string;
+        };
+        const action = body.action;
+        const nowIso = new Date().toISOString();
+
+        if (action === 'disable') {
+          if (db.driverAccess) {
+            db.driverAccess = {
+              ...db.driverAccess,
+              enabled: false,
+              updatedAt: nowIso,
+            };
+            await persistDb(db);
+          }
+          sendJson(res, 200, {
+            success: true,
+            driverAccessStatus: buildDriverAccessStatus(db),
+          });
+          return true;
+        }
+
+        if (action === 'setup' || action === 'rotate') {
+          const cleanPin = normalizeArabicDigits(String(body.pin || '')).trim();
+          const hasExistingPin = Boolean(db.driverAccess?.pinHash && db.driverAccess?.pinSalt);
+          if (cleanPin) {
+            if (!isValidDriverPin(cleanPin)) {
+              sendJson(res, 400, {
+                success: false,
+                error: 'يجب أن يتكون رمز PIN للمندوب من 4 إلى 6 أرقام فقط.',
+              });
+              return true;
+            }
+          } else if (!hasExistingPin) {
+            sendJson(res, 400, {
+              success: false,
+              error: 'يرجى تعيين رمز PIN للمندوب (4 إلى 6 أرقام).',
+            });
+            return true;
+          }
+
+          const pinSalt = cleanPin ? crypto.randomBytes(16).toString('hex') : db.driverAccess!.pinSalt;
+          const pinHash = cleanPin ? hashPasscode(cleanPin, pinSalt) : db.driverAccess!.pinHash;
+          const token =
+            action === 'rotate' || !db.driverAccess?.token
+              ? `drv_${crypto.randomBytes(12).toString('hex')}`
+              : db.driverAccess.token;
+
+          db.driverAccess = {
+            enabled: true,
+            token,
+            pinSalt,
+            pinHash,
+            updatedAt: nowIso,
+          };
+          await persistDb(db);
+          sendJson(res, 200, {
+            success: true,
+            driverAccessStatus: buildDriverAccessStatus(db),
+          });
+          return true;
+        }
+
+        sendJson(res, 400, { success: false, error: 'إجراء غير صالح.' });
+        return true;
+      } catch {
+        sendJson(res, 400, { success: false, error: 'تعذر تحديث رابط المندوب.' });
+        return true;
+      }
     }
 
     // PUT /api/tawrida/admin/config
@@ -976,6 +1585,21 @@ export async function handleTawridaApiRequest(
               : db.config.isAcceptingOrders,
           closedMessageAr: (body.closedMessageAr ?? db.config.closedMessageAr).trim().slice(0, 240),
           closedMessageEn: (body.closedMessageEn ?? db.config.closedMessageEn).trim().slice(0, 240),
+          publicStoreUrl: (() => {
+            if (body.publicStoreUrl === undefined) return db.config.publicStoreUrl || '';
+            const raw = String(body.publicStoreUrl || '').trim();
+            if (!raw) return '';
+            const withProto = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+            const safe = sanitizeSafeUrl(withProto);
+            if (!safe) return db.config.publicStoreUrl || '';
+            try {
+              const u = new URL(safe);
+              const cleanPath = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '');
+              return `${u.origin}${cleanPath}`;
+            } catch {
+              return db.config.publicStoreUrl || '';
+            }
+          })(),
           ...(Array.isArray(body.customCategories)
             ? {
                 customCategories: body.customCategories
@@ -1406,6 +2030,8 @@ export async function handleTawridaApiRequest(
           status?: B2BOrder['status'];
           paymentStatus?: B2BOrder['paymentStatus'];
           deliveryNote?: string;
+          deliveryProofUrl?: string | null;
+          resolveClaim?: { resolutionNote?: string };
         };
         const idx = db.orders.findIndex((o) => o.id === orderId);
         if (idx < 0) {
@@ -1471,6 +2097,33 @@ export async function handleTawridaApiRequest(
           }
         }
 
+        let nextProofUrl = existing.deliveryProofUrl;
+        if (body.deliveryProofUrl === null || body.deliveryProofUrl === '') {
+          nextProofUrl = undefined;
+        } else if (typeof body.deliveryProofUrl === 'string') {
+          const trimmedProof = body.deliveryProofUrl.trim();
+          if (
+            trimmedProof.startsWith('/uploads/') ||
+            trimmedProof.startsWith('https://') ||
+            trimmedProof.startsWith('http://') ||
+            trimmedProof.startsWith('data:image/')
+          ) {
+            nextProofUrl = trimmedProof.slice(0, 600_000);
+          }
+        }
+
+        const nextClaim =
+          body.resolveClaim && existing.deliveryClaim
+            ? {
+                ...existing.deliveryClaim,
+                status: 'resolved' as const,
+                resolvedAt: nowIso,
+                resolutionNote: String(body.resolveClaim.resolutionNote || '')
+                  .trim()
+                  .slice(0, 300),
+              }
+            : existing.deliveryClaim;
+
         const updated: B2BOrder = {
           ...existing,
           status: nextStatus,
@@ -1484,8 +2137,17 @@ export async function handleTawridaApiRequest(
             body.deliveryNote !== undefined
               ? body.deliveryNote.trim().slice(0, 300)
               : existing.deliveryNote,
+          ...(nextProofUrl !== undefined ? { deliveryProofUrl: nextProofUrl } : { deliveryProofUrl: undefined }),
+          deliveredAt:
+            nextStatus === 'delivered'
+              ? existing.deliveredAt || nowIso
+              : existing.deliveredAt,
+          ...(nextClaim ? { deliveryClaim: nextClaim } : {}),
           updatedAt: nowIso,
         };
+        if (updated.deliveryProofUrl === undefined) {
+          delete updated.deliveryProofUrl;
+        }
         db.orders[idx] = updated;
         await persistDb(db);
         await Promise.all([
@@ -1509,6 +2171,7 @@ export async function handleTawridaApiRequest(
           restaurantName?: string;
           contactPhone?: string;
           creditLimit?: number;
+          discountPercent?: number;
           active?: boolean;
           notes?: string;
           regenerateVipToken?: boolean;
@@ -1517,6 +2180,8 @@ export async function handleTawridaApiRequest(
         const contactPhone = (body.contactPhone || '').trim().slice(0, 30);
         const normalizedPhone = normalizePhoneKey(contactPhone);
         const creditLimit = Math.max(0, Number(body.creditLimit) || 0);
+        const hasDiscountField = body.discountPercent !== undefined;
+        const discountPercent = sanitizeDiscountPercent(body.discountPercent);
 
         if (!restaurantName || !isValidSaudiPhone(contactPhone)) {
           sendJson(res, 400, { success: false, error: 'اسم المطعم ورقم الجوال الصحيح مطلوبان.' });
@@ -1542,6 +2207,9 @@ export async function handleTawridaApiRequest(
             contactPhone,
             normalizedPhone,
             creditLimit,
+            discountPercent: hasDiscountField
+              ? discountPercent
+              : sanitizeDiscountPercent(existingAcc.discountPercent),
             active: body.active !== undefined ? Boolean(body.active) : true,
             vipToken: nextVipToken(existingAcc),
             notes: (body.notes ?? existingAcc.notes ?? '').trim().slice(0, 300),
@@ -1556,6 +2224,7 @@ export async function handleTawridaApiRequest(
             normalizedPhone,
             creditLimit,
             currentBalance: 0,
+            discountPercent,
             active: body.active !== undefined ? Boolean(body.active) : true,
             vipToken: nextVipToken(),
             notes: (body.notes || '').trim().slice(0, 300),

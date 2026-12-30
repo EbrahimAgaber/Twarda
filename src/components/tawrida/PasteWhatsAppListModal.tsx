@@ -16,11 +16,18 @@ import {
   parseAndMatchQuickList,
   type QuickListMatchedLine,
 } from '../../utils/kitchenListLogic';
+import { getShopperCopy, type ShopperLang } from '../../utils/shopperI18n';
+import {
+  getLocalizedProductName,
+  getLocalizedUnitLabel,
+  getMultilingualSearchTerms,
+} from '../../utils/productI18n';
 
 interface PasteWhatsAppListModalProps {
   open: boolean;
   onClose: () => void;
   lang: Lang;
+  shopperLang?: ShopperLang;
   products: WholesaleProduct[];
   onApplyToCart: (entries: CartEntry[], saveToMyList: PantryListItem[]) => void;
 }
@@ -53,9 +60,12 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
   open,
   onClose,
   lang,
+  shopperLang,
   products,
   onApplyToCart,
 }) => {
+  const activeLang: ShopperLang = shopperLang || lang;
+  const copy = getShopperCopy(activeLang);
   const [rawText, setRawText] = useState('');
   const [rows, setRows] = useState<EditableMatchRow[] | null>(null);
   const [saveToKitchenList, setSaveToKitchenList] = useState(true);
@@ -71,7 +81,9 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
     const tokens = q.split(/\s+/).filter(Boolean);
     return activeProducts
       .filter((p) => {
-        const hay = normalizeArabicText(`${p.nameAr} ${p.nameEn} ${p.sku} ${p.packSpecsAr}`);
+        const hay = normalizeArabicText(
+          `${p.nameAr} ${p.nameEn} ${p.sku} ${p.packSpecsAr} ${getMultilingualSearchTerms(p)}`
+        );
         return tokens.every((t) => hay.includes(t));
       })
       .slice(0, 15);
@@ -186,7 +198,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
       className="fixed inset-0 z-50 bg-[#0F172A]/60 flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
       role="dialog"
       aria-modal="true"
-      aria-label={lang === 'ar' ? 'الصق قائمة الواتساب للطلب السريع' : 'Paste WhatsApp List'}
+      aria-label={copy.pasteTitle}
       data-testid="paste-whatsapp-modal"
     >
       <div className="bg-white w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl max-h-[92dvh] flex flex-col overflow-hidden border border-slate-200">
@@ -197,23 +209,15 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
               <ClipboardPaste className="w-4 h-4 text-[#34D399]" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-extrabold truncate">
-                {lang === 'ar'
-                  ? 'الصق قائمة مطعمك (واتساب أو إكسل)'
-                  : 'Paste Your Kitchen List (WhatsApp or CSV)'}
-              </h2>
-              <p className="text-[11px] text-white/75 truncate">
-                {lang === 'ar'
-                  ? 'نطابق الأصناف تلقائياً مع الكتالوج وتضيفها للسلة بضغطة واحدة'
-                  : 'Auto-matches items to live SKUs so you add your whole list in 1 tap'}
-              </p>
+              <h2 className="text-sm sm:text-base font-extrabold truncate">{copy.pasteTitle}</h2>
+              <p className="text-[11px] text-white/75 truncate">{copy.pasteSubtitle}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="p-2 rounded-xl hover:bg-white/15 cursor-pointer shrink-0"
-            aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+            aria-label={copy.closeLabel}
           >
             <X className="w-5 h-5" />
           </button>
@@ -229,9 +233,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                     htmlFor="whatsapp-list-textarea"
                     className="text-xs sm:text-sm font-bold text-[#0F2942]"
                   >
-                    {lang === 'ar'
-                      ? 'اكتب أو الصق الأصناف (صنف في كل سطر مع الكمية اختيارياً):'
-                      : 'Type or paste your list (one item per line, optional quantity):'}
+                    {copy.pasteInstruction}
                   </label>
                   <button
                     type="button"
@@ -242,7 +244,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                     className="text-[11px] font-bold text-[#059669] hover:text-[#047857] cursor-pointer whitespace-nowrap"
                     data-testid="paste-sample-btn"
                   >
-                    {lang === 'ar' ? 'تجربة مثال جاهز' : 'Try sample'}
+                    {copy.trySample}
                   </button>
                 </div>
                 <textarea
@@ -254,11 +256,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                   className="w-full p-3.5 rounded-xl border border-slate-300 bg-[#F8FAFC] focus:bg-white text-sm font-medium text-[#0F172A] leading-relaxed"
                   data-testid="paste-list-textarea"
                 />
-                <p className="text-[11px] text-slate-500">
-                  {lang === 'ar'
-                    ? 'يدعم قوائم الواتساب العادية (مثال: "خيار 3" أو "بصل، طماطم، خس") وحتى جداول CSV.'
-                    : 'Supports regular WhatsApp lists (e.g. "Cucumber 3" or comma-separated) as well as CSV tables.'}
-                </p>
+                <p className="text-[11px] text-slate-500">{copy.pasteHint}</p>
               </div>
 
               <button
@@ -269,11 +267,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                 data-testid="analyze-pasted-list-btn"
               >
                 <Sparkles className="w-4 h-4" />
-                <span>
-                  {lang === 'ar'
-                    ? 'مطابقة الأصناف مع الكتالوج الآن'
-                    : 'Match Items Against Live Catalog'}
-                </span>
+                <span>{copy.matchBtn}</span>
               </button>
             </>
           ) : (
@@ -283,20 +277,12 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                 <div className="flex items-center gap-3 font-bold">
                   <span className="inline-flex items-center gap-1 text-[#059669]">
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>
-                      {lang === 'ar'
-                        ? `تمت مطابقة ${matchedRows.length} من ${rows.length}`
-                        : `Matched ${matchedRows.length} of ${rows.length}`}
-                    </span>
+                    <span>{copy.matchedSummary(matchedRows.length, rows.length)}</span>
                   </span>
                   {rows.length - matchedRows.length > 0 && (
                     <span className="inline-flex items-center gap-1 text-amber-700">
                       <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>
-                        {lang === 'ar'
-                          ? `${rows.length - matchedRows.length} يحتاج اختيار`
-                          : `${rows.length - matchedRows.length} needs pick`}
-                      </span>
+                      <span>{copy.needsPickSummary(rows.length - matchedRows.length)}</span>
                     </span>
                   )}
                 </div>
@@ -305,7 +291,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                   onClick={handleReset}
                   className="text-xs font-bold text-[#0F2942] hover:text-[#059669] underline cursor-pointer"
                 >
-                  {lang === 'ar' ? 'تعديل النص' : 'Edit Text'}
+                  {copy.editText}
                 </button>
               </div>
 
@@ -332,7 +318,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                             <span className="truncate font-semibold">
-                              {lang === 'ar' ? `من قائمتك: "${row.queryName}"` : `From list: "${row.queryName}"`}
+                              {copy.fromListLabel(row.queryName)}
                             </span>
                             {typeof row.orderFrequencyPercent === 'number' &&
                               row.orderFrequencyPercent > 0 && (
@@ -345,23 +331,21 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                           {selectedProd ? (
                             <div className="mt-0.5 flex items-center gap-2 flex-wrap">
                               <span className="text-sm font-extrabold text-[#0F172A]">
-                                {lang === 'ar' ? selectedProd.nameAr : selectedProd.nameEn}
+                                {getLocalizedProductName(selectedProd, activeLang)}
                               </span>
                               <span className="text-xs font-bold text-[#059669] tabular-nums">
                                 {formatSAR(getEffectivePrice(selectedProd, row.quantity), lang)} /{' '}
-                                {lang === 'ar' ? selectedProd.unitLabelAr : selectedProd.unitLabelEn}
+                                {getLocalizedUnitLabel(selectedProd, activeLang)}
                               </span>
                               {outOfStock && (
                                 <span className="text-[11px] font-bold text-rose-700">
-                                  {lang === 'ar' ? 'نفد المخزون' : 'Out of stock'}
+                                  {copy.outOfStock}
                                 </span>
                               )}
                             </div>
                           ) : (
                             <p className="mt-0.5 text-xs font-bold text-amber-800">
-                              {lang === 'ar'
-                                ? 'لم نجد مطابقة تلقائية — اختر الصنف يدوياً أو احذفه'
-                                : 'No automatic match — pick manually or remove'}
+                              {copy.noAutoMatch}
                             </p>
                           )}
                         </div>
@@ -403,7 +387,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                             type="button"
                             onClick={() => handleRemoveRow(row.id)}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                            aria-label={lang === 'ar' ? 'حذف السطر' : 'Remove line'}
+                            aria-label={copy.removeItem}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -426,7 +410,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                                     : 'bg-[#F8FAFC] text-slate-700 border-slate-200 hover:border-slate-300'
                                 }`}
                               >
-                                {lang === 'ar' ? cand.nameAr : cand.nameEn} ·{' '}
+                                {getLocalizedProductName(cand, activeLang)} ·{' '}
                                 {formatSAR(getEffectivePrice(cand, 1), lang)}
                               </button>
                             );
@@ -440,15 +424,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-[#059669] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 cursor-pointer"
                         >
                           <Search className="w-3 h-3" />
-                          <span>
-                            {selectedProd
-                              ? lang === 'ar'
-                                ? 'تغيير الصنف'
-                                : 'Swap SKU'
-                              : lang === 'ar'
-                                ? 'اختر من الكتالوج'
-                                : 'Pick from catalog'}
-                          </span>
+                          <span>{selectedProd ? copy.swapSku : copy.pickFromCatalog}</span>
                         </button>
                       </div>
 
@@ -459,14 +435,14 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                             type="text"
                             value={pickerSearch}
                             onChange={(e) => setPickerSearch(e.target.value)}
-                            placeholder={lang === 'ar' ? 'ابحث في الكتالوج...' : 'Search catalog...'}
+                            placeholder={copy.searchCatalog}
                             className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-medium bg-white"
                             autoFocus
                           />
                           <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg bg-white">
                             {pickerResults.length === 0 ? (
                               <p className="p-2.5 text-xs text-slate-500 text-center">
-                                {lang === 'ar' ? 'لا توجد نتائج مطابقة' : 'No matching items'}
+                                {copy.noMatchingItems}
                               </p>
                             ) : (
                               pickerResults.map((cand) => (
@@ -477,11 +453,11 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                                   className="w-full px-3 py-2 text-start hover:bg-emerald-50 flex items-center justify-between gap-2 text-xs cursor-pointer"
                                 >
                                   <span className="font-bold text-[#0F172A] truncate">
-                                    {lang === 'ar' ? cand.nameAr : cand.nameEn}
+                                    {getLocalizedProductName(cand, activeLang)}
                                   </span>
                                   <span className="font-bold text-[#059669] tabular-nums shrink-0">
                                     {formatSAR(getEffectivePrice(cand, 1), lang)} /{' '}
-                                    {lang === 'ar' ? cand.unitLabelAr : cand.unitLabelEn}
+                                    {getLocalizedUnitLabel(cand, activeLang)}
                                   </span>
                                 </button>
                               ))
@@ -503,9 +479,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
                   className="w-4 h-4 accent-[#059669] rounded"
                 />
                 <span className="text-xs sm:text-sm font-bold text-[#0F2942]">
-                  {lang === 'ar'
-                    ? 'حفظ هذه الأصناف في "قائمتي السريعة" لطلبها في 3 نقرات مستقبلاً'
-                    : 'Save these items to "My Kitchen Sheet" for 3-click ordering next time'}
+                  {copy.saveToSheetLabel}
                 </span>
               </label>
             </>
@@ -516,9 +490,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
         {rows !== null && (
           <div className="px-4 sm:px-5 py-3.5 bg-white border-t border-slate-200 flex items-center justify-between gap-3 shrink-0">
             <div className="text-xs">
-              <span className="block text-slate-500 font-semibold">
-                {lang === 'ar' ? 'الإجمالي التقديري' : 'Estimated Total'}
-              </span>
+              <span className="block text-slate-500 font-semibold">{copy.estimatedTotal}</span>
               <span className="text-base font-extrabold text-[#0F2942] tabular-nums">
                 {formatSAR(estimatedSubtotal, lang)}
               </span>
@@ -530,9 +502,7 @@ export const PasteWhatsAppListModal: React.FC<PasteWhatsAppListModalProps> = ({
               className="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white font-extrabold text-sm cursor-pointer min-h-[46px]"
               data-testid="confirm-pasted-list-add-btn"
             >
-              {lang === 'ar'
-                ? `إضافة ${matchedRows.length} أصناف للسلة`
-                : `Add ${matchedRows.length} Items to Cart`}
+              {copy.addItemsToCartBtn(matchedRows.length)}
             </button>
           </div>
         )}

@@ -53,6 +53,7 @@ export interface StoreConfig {
   isAcceptingOrders: boolean;
   closedMessageAr: string;
   closedMessageEn: string;
+  publicStoreUrl?: string;
   customCategories?: CatalogCategory[];
   updatedAt: string;
 }
@@ -109,6 +110,17 @@ export interface B2BOrderItem {
   imageUrl: string;
 }
 
+export type DeliveryClaimReason = 'missing' | 'damaged' | 'wrong_qty' | 'other';
+
+export interface DeliveryClaim {
+  status: 'open' | 'resolved';
+  reason: DeliveryClaimReason;
+  note: string;
+  reportedAt: string;
+  resolvedAt?: string;
+  resolutionNote?: string;
+}
+
 export interface B2BOrder {
   id: string;
   orderNumber: string;
@@ -123,6 +135,8 @@ export interface B2BOrder {
   items: B2BOrderItem[];
   itemsSummary: string;
   subtotal: number;
+  discountPercent?: number;
+  discountAmount?: number;
   deliveryFee: number;
   vatAmount: number;
   grandTotal: number;
@@ -131,8 +145,20 @@ export interface B2BOrder {
   bankSenderName?: string;
   adjustmentNote?: string;
   adjustedAt?: string;
+  deliveryProofUrl?: string;
+  deliveredAt?: string;
+  deliveryClaim?: DeliveryClaim;
+  bankReceiptUrl?: string;
+  bankReceiptUploadedAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DriverAccessStatus {
+  enabled: boolean;
+  hasPin: boolean;
+  sharePath?: string;
+  updatedAt?: string;
 }
 
 export interface RestaurantProfile {
@@ -161,6 +187,7 @@ export interface CreditAccount {
   normalizedPhone: string;
   creditLimit: number;
   currentBalance: number;
+  discountPercent?: number;
   active: boolean;
   vipToken?: string;
   notes?: string;
@@ -209,6 +236,7 @@ export interface CustomerPortalLookup {
     creditLimit: number;
     currentBalance: number;
     remainingCredit: number;
+    discountPercent?: number;
     active: boolean;
     ledger: CreditLedgerEntry[];
   } | null;
@@ -352,5 +380,15 @@ export interface KitchenSheetEntry {
   inOrderHistory: boolean;
   inLocalPinned: boolean;
   lastOrderedAt?: string;
+}
+
+export type TemplateDayTag = 'any' | 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat';
+
+export interface WeeklyOrderTemplate {
+  id: string;
+  name: string;
+  dayTag: TemplateDayTag;
+  items: CartEntry[];
+  updatedAt: string;
 }
 

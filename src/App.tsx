@@ -1,5 +1,12 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { Phone, ShoppingBag } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  MessageCircle,
+  Phone,
+  ShoppingBag,
+  Volume2,
+} from 'lucide-react';
 import type {
   B2BOrder,
   CartEntry,
@@ -8,6 +15,8 @@ import type {
   PantryListItem,
   RestaurantProfile,
   StoreConfig,
+  TemplateDayTag,
+  WeeklyOrderTemplate,
   WholesaleProduct,
 } from './types/tawrida';
 import { DEFAULT_STORE_CONFIG } from './data/tawridaDefaults';
@@ -20,13 +29,30 @@ import {
   type CreditEligibilityResponse,
 } from './services/tawridaApi';
 import { TawridaStoreManager } from './services/tawridaStoreManager';
-import { formatSAR, getEffectivePrice } from './utils/tawridaLogic';
+import {
+  calculateAuthoritativeOrder,
+  formatSAR,
+  getEffectivePrice,
+} from './utils/tawridaLogic';
+import {
+  formatSpokenTotal,
+  isSpeechSynthesisSupported,
+  speakText,
+} from './utils/voiceAssist';
+import {
+  formatShopperPrice,
+  getShopperCopy,
+  getShopperLangMeta,
+  isShopperLang,
+  type ShopperLang,
+} from './utils/shopperI18n';
 import { buildKitchenSheetEntries } from './utils/kitchenListLogic';
 import { CutoffBanner } from './components/tawrida/CutoffBanner';
 import { OfflineIndicator } from './components/tawrida/OfflineIndicator';
 import { TawridaHeader } from './components/tawrida/TawridaHeader';
 import type { RepeatableOrderSummary } from './components/tawrida/RepeatLastOrderBar';
 import { MyKitchenSheet } from './components/tawrida/MyKitchenSheet';
+import { DailyDealsStrip } from './components/tawrida/DailyDealsStrip';
 import { PasteWhatsAppListModal } from './components/tawrida/PasteWhatsAppListModal';
 import { WholesaleCatalog } from './components/tawrida/WholesaleCatalog';
 import { WholesaleCartDrawer } from './components/tawrida/WholesaleCartDrawer';
@@ -41,13 +67,18 @@ const AdminAuthGate = lazy(() =>
 const AdminDashboard = lazy(() =>
   import('./components/tawrida/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
 );
+const DriverPortalPage = lazy(() =>
+  import('./components/tawrida/DriverPortalPage').then((m) => ({ default: m.DriverPortalPage }))
+);
 
 const STORAGE_CART_KEY = 'tawrida_cart_v1';
 const STORAGE_PROFILE_KEY = 'tawrida_profile_v1';
 const STORAGE_LAST_ORDER_KEY = 'tawrida_last_order_v1';
 const STORAGE_LANG_KEY = 'tawrida_lang_v1';
+const STORAGE_SHOPPER_LANG_KEY = 'tawrida_shopper_lang_v1';
 const STORAGE_VIP_KEY = 'tawrida_vip_token_v1';
 const STORAGE_PINNED_LIST_KEY = 'tawrida_kitchen_pinned_v1';
+const STORAGE_WEEKLY_TEMPLATES_KEY = 'tawrida_weekly_templates_v1';
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -75,17 +106,41 @@ function readInitialVipToken(): string | null {
 }
 
 export default function App() {
-  const [route, setRoute] = useState<'store' | 'admin'>(() =>
-    window.location.pathname.startsWith('/admin') ? 'admin' : 'store'
+  const [route, setRoute] = useState<'store' | 'admin' | 'driver'>(() =>
+    window.location.pathname.startsWith('/admin')
+      ? 'admin'
+      : window.location.pathname.startsWith('/driver')
+        ? 'driver'
+        : 'store'
   );
   const [adminAuthenticated, setAdminAuthenticated] = useState(() =>
     Boolean(getAdminSessionToken())
   );
 
-  const [lang, setLang] = useState<Lang>(() => {
+  const [shopperLang, setShopperLang] = useState<ShopperLang>(() => {
+    try {
+      const savedShopper = localStorage.getItem(STORAGE_SHOPPER_LANG_KEY);
+      if (isShopperLang(savedShopper)) return savedShopper;
+    } catch {
+      // ignore
+    }
     const saved = readJsonStorage<string>(STORAGE_LANG_KEY, 'ar');
     return saved === 'en' ? 'en' : 'ar';
   });
+
+  const [lang, setLang] = useState<Lang>(() => {
+    try {
+      const savedShopper = localStorage.getItem(STORAGE_SHOPPER_LANG_KEY);
+      if (isShopperLang(savedShopper)) return getShopperLangMeta(savedShopper).fallbackLang;
+    } catch {
+      // ignore
+    }
+    const saved = readJsonStorage<string>(STORAGE_LANG_KEY, 'ar');
+    return saved === 'en' ? 'en' : 'ar';
+  });
+
+  const shopperMeta = useMemo(() => getShopperLangMeta(shopperLang), [shopperLang]);
+  const copy = useMemo(() => getShopperCopy(shopperLang), [shopperLang]);
 
   const [config, setConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
   const [products, setProducts] = useState<WholesaleProduct[]>([]);
@@ -108,6 +163,9 @@ export default function App() {
   const [localPinned, setLocalPinned] = useState<PantryListItem[]>(() =>
     readJsonStorage<PantryListItem[]>(STORAGE_PINNED_LIST_KEY, [])
   );
+  const [weeklyTemplates, setWeeklyTemplates] = useState<WeeklyOrderTemplate[]>(() =>
+    readJsonStorage<WeeklyOrderTemplate[]>(STORAGE_WEEKLY_TEMPLATES_KEY, [])
+  );
   const [serverKitchenList, setServerKitchenList] = useState<KitchenListLookupResponse | null>(
     null
   );
@@ -120,18 +178,30 @@ export default function App() {
   const [invoiceOrder, setInvoiceOrder] = useState<B2BOrder | null>(null);
 
   useEffect(() => {
-    document.documentElement.lang = lang;
-    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    if (route === 'admin') {
+      document.documentElement.lang = lang;
+      document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    } else {
+      document.documentElement.lang = shopperMeta.code;
+      document.documentElement.dir = shopperMeta.dir;
+    }
     try {
       localStorage.setItem(STORAGE_LANG_KEY, JSON.stringify(lang));
+      localStorage.setItem(STORAGE_SHOPPER_LANG_KEY, shopperLang);
     } catch {
       // ignore
     }
-  }, [lang]);
+  }, [lang, shopperLang, shopperMeta, route]);
 
   useEffect(() => {
     const handlePop = () => {
-      setRoute(window.location.pathname.startsWith('/admin') ? 'admin' : 'store');
+      setRoute(
+        window.location.pathname.startsWith('/admin')
+          ? 'admin'
+          : window.location.pathname.startsWith('/driver')
+            ? 'driver'
+            : 'store'
+      );
     };
     window.addEventListener('popstate', handlePop);
     return () => window.removeEventListener('popstate', handlePop);
@@ -258,6 +328,14 @@ export default function App() {
     }
   }, [localPinned]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_WEEKLY_TEMPLATES_KEY, JSON.stringify(weeklyTemplates));
+    } catch {
+      // ignore
+    }
+  }, [weeklyTemplates]);
+
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
 
   const cartMap = useMemo(() => {
@@ -267,6 +345,17 @@ export default function App() {
     }
     return map;
   }, [cart]);
+
+  const activeVipDiscountPercent =
+    vipToken && vipCredit?.approved ? Number(vipCredit.discountPercent || 0) : 0;
+
+  const cartOrderPreview = useMemo(
+    () =>
+      calculateAuthoritativeOrder(cart, products, config, {
+        discountPercent: activeVipDiscountPercent,
+      }),
+    [cart, products, config, activeVipDiscountPercent]
+  );
 
   const cartTotals = useMemo(() => {
     let count = 0;
@@ -370,6 +459,28 @@ export default function App() {
     },
     [productMap]
   );
+
+  const handleSaveWeeklyTemplate = useCallback(
+    (payload: { name: string; dayTag: TemplateDayTag; items: CartEntry[] }) => {
+      if (!payload.name.trim() || payload.items.length === 0) return;
+      const newTemplate: WeeklyOrderTemplate = {
+        id: `tpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        name: payload.name.trim().slice(0, 60),
+        dayTag: payload.dayTag,
+        items: payload.items.map((item) => ({
+          productId: item.productId,
+          quantity: item.quantity,
+        })),
+        updatedAt: new Date().toISOString(),
+      };
+      setWeeklyTemplates((prev) => [newTemplate, ...prev].slice(0, 12));
+    },
+    []
+  );
+
+  const handleDeleteWeeklyTemplate = useCallback((templateId: string) => {
+    setWeeklyTemplates((prev) => prev.filter((tpl) => tpl.id !== templateId));
+  }, []);
 
   const handleApplyPastedWhatsAppList = useCallback(
     (entriesToAdd: CartEntry[], itemsToSave: PantryListItem[]) => {
@@ -550,7 +661,30 @@ export default function App() {
     []
   );
 
-  const toggleLang = () => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'));
+  const handleSelectShopperLang = useCallback((next: ShopperLang) => {
+    setShopperLang(next);
+    setLang(getShopperLangMeta(next).fallbackLang);
+  }, []);
+
+  const toggleLang = () => {
+    const next: Lang = lang === 'ar' ? 'en' : 'ar';
+    setLang(next);
+    setShopperLang(next);
+  };
+
+  if (route === 'driver') {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#0F2942] flex items-center justify-center p-6 text-sm font-bold text-white">
+            {lang === 'ar' ? 'جاري تحميل بوابة المندوب...' : 'Loading Driver Portal...'}
+          </div>
+        }
+      >
+        <DriverPortalPage lang={lang} onToggleLang={toggleLang} />
+      </Suspense>
+    );
+  }
 
   if (route === 'admin') {
     const adminFallback = (
@@ -595,7 +729,9 @@ export default function App() {
     <div className="min-h-dvh bg-[#F8FAFC] text-[#0F172A] flex flex-col pt-header-safe print:pt-0">
       <TawridaHeader
         lang={lang}
+        shopperLang={shopperLang}
         onToggleLang={toggleLang}
+        onSelectShopperLang={handleSelectShopperLang}
         cartCount={cartTotals.count}
         cartSubtotal={cartTotals.subtotal}
         onOpenCart={() => setCartOpen(true)}
@@ -604,32 +740,43 @@ export default function App() {
         onNavigateHome={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
       />
       <OfflineIndicator lang={lang} />
-      <CutoffBanner config={config} lang={lang} />
+      <CutoffBanner config={config} lang={lang} shopperLang={shopperLang} />
 
-      <main className="no-print max-w-7xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-4 sm:space-y-5 flex-1 pb-24 sm:pb-10">
+      <main className="no-print max-w-7xl w-full mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-4 sm:space-y-5 flex-1 pb-28">
         {/* Compact B2B Store Heading */}
         <div className="flex flex-wrap items-end justify-between gap-2 px-1">
           <div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-[#0F2942] tracking-tight">
-              {lang === 'ar'
-                ? 'طلب مستلزمات المطاعم بالجملة'
-                : 'Wholesale Restaurant Supply'}
+              {copy.storeTitle}
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-              {lang === 'ar'
-                ? `${config.cityAr} · توصيل صباحي مباشر`
-                : `${config.cityEn} · Direct morning delivery`}
+              {shopperMeta.dir === 'rtl' ? config.cityAr : config.cityEn} ·{' '}
+              {copy.directMorningDelivery}
             </p>
           </div>
-          {config.supportPhone && (
-            <a
-              href={`tel:${config.supportPhone}`}
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F2942] hover:text-[#059669] tabular-nums"
-            >
-              <Phone className="w-3.5 h-3.5 text-[#059669]" />
-              <span dir="ltr">{config.supportPhone}</span>
-            </a>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {config.whatsappNumber && config.whatsappNumber.replace(/\D/g, '').length >= 9 && (
+              <a
+                href={`https://wa.me/${config.whatsappNumber.replace(/\D/g, '')}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-extrabold text-[#059669] min-h-[40px]"
+                data-testid="storefront-whatsapp-help-btn"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>{copy.whatsappHelp}</span>
+              </a>
+            )}
+            {config.supportPhone && (
+              <a
+                href={`tel:${config.supportPhone}`}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-bold text-[#0F2942] tabular-nums min-h-[40px]"
+              >
+                <Phone className="w-3.5 h-3.5 text-[#059669]" />
+                <span dir="ltr">{config.supportPhone}</span>
+              </a>
+            )}
+          </div>
         </div>
 
         {/* Active VIP Credit Link Strip (only shown when opened via a valid VIP link) */}
@@ -642,16 +789,15 @@ export default function App() {
               <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-extrabold">
                 VIP
               </span>
-              <span>
-                {lang === 'ar'
-                  ? `مرحباً ${vipCredit.restaurantName} — خيار الآجل الشهري مفعل لك`
-                  : `Welcome ${vipCredit.restaurantName} — VIP Monthly Credit enabled`}
-              </span>
+              {Number(vipCredit.discountPercent || 0) > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-[#059669] text-white text-[10px] font-extrabold tabular-nums">
+                  {copy.vipDiscountBadge(Number(vipCredit.discountPercent || 0))}
+                </span>
+              )}
+              <span>{copy.vipWelcome(vipCredit.restaurantName || '')}</span>
             </div>
             <span className="font-extrabold text-[#059669] tabular-nums">
-              {lang === 'ar'
-                ? `الرصيد المتاح: ${formatSAR(vipCredit.remainingCredit || 0, 'ar')}`
-                : `Available Credit: ${formatSAR(vipCredit.remainingCredit || 0, 'en')}`}
+              {copy.availableCredit(formatShopperPrice(vipCredit.remainingCredit || 0, shopperLang))}
             </span>
           </div>
         )}
@@ -659,6 +805,7 @@ export default function App() {
         {/* Pinned 3-Click My Kitchen Order Sheet + WhatsApp Paste Hub */}
         <MyKitchenSheet
           lang={lang}
+          shopperLang={shopperLang}
           entries={kitchenSheetEntries}
           restaurantName={
             vipCredit?.restaurantName ||
@@ -672,6 +819,10 @@ export default function App() {
           cartSubtotal={cartTotals.subtotal}
           savedPhone={profile.contactPhone}
           lastOrder={lastOrder}
+          templates={weeklyTemplates}
+          currentCart={cart}
+          onSaveTemplate={handleSaveWeeklyTemplate}
+          onDeleteTemplate={handleDeleteWeeklyTemplate}
           onFillEntries={handleFillKitchenEntries}
           onAddProduct={handleAddProduct}
           onChangeQty={handleChangeQty}
@@ -682,6 +833,15 @@ export default function App() {
           onProceedCheckout={() => setCheckoutOpen(true)}
         />
 
+        {/* Real In-Stock Daily Market Deals Strip (auto-hidden if empty) */}
+        <DailyDealsStrip
+          products={products}
+          cartMap={cartMap}
+          shopperLang={shopperLang}
+          onAdd={handleAddProduct}
+          onChangeQty={handleChangeQty}
+        />
+
         {/* High-Performance Smart Wholesale Catalog (Sub-Aisles + Compact Quick Sheet) */}
         <WholesaleCatalog
           products={products}
@@ -689,6 +849,7 @@ export default function App() {
           cartMap={cartMap}
           pinnedProductIds={pinnedProductIds}
           lang={lang}
+          shopperLang={shopperLang}
           onAdd={handleAddProduct}
           onChangeQty={handleChangeQty}
           onTogglePin={handleTogglePinProduct}
@@ -696,27 +857,60 @@ export default function App() {
         />
       </main>
 
-      {/* Mobile Floating Bottom Cart Bar */}
+      {/* Always-Visible Floating Bottom Direct-Order Bar (Mobile + Tablet/Desktop) */}
       {cartTotals.count > 0 && !cartOpen && !checkoutOpen && (
-        <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 p-3 pb-safe bg-white/95 border-t border-slate-200 no-print">
-          <button
-            type="button"
-            onClick={() => setCartOpen(true)}
-            className="w-full py-3 px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-bold text-sm flex items-center justify-between cursor-pointer min-h-[48px]"
-            data-testid="mobile-cart-bar-btn"
-          >
-            <span className="inline-flex items-center gap-2">
-              <ShoppingBag className="w-4 h-4" />
-              <span className="tabular-nums">
-                {lang === 'ar'
-                  ? `عرض السلة (${cartTotals.count} وحدة)`
-                  : `View Cart (${cartTotals.count} units)`}
+        <div className="fixed bottom-0 inset-x-0 z-30 p-3 pb-safe bg-white/95 border-t border-slate-200 shadow-lg no-print">
+          <div className="max-w-3xl mx-auto flex items-center gap-2">
+            {/* Review Cart button */}
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border-2 border-slate-200 text-[#0F2942] font-extrabold text-sm cursor-pointer min-h-[54px] shrink-0"
+              data-testid="mobile-cart-bar-btn"
+              aria-label={copy.viewCartAria}
+            >
+              <ShoppingBag className="w-5 h-5 text-[#059669]" />
+              <span className="tabular-nums">{cartTotals.count}</span>
+            </button>
+
+            {/* Optional Audio Total Read-Aloud */}
+            {isSpeechSynthesisSupported() && (
+              <button
+                type="button"
+                onClick={() =>
+                  speakText(
+                    formatSpokenTotal(cartOrderPreview.grandTotal, cartTotals.count, shopperLang),
+                    shopperLang
+                  )
+                }
+                className="w-13 h-[54px] rounded-xl bg-[#F8FAFC] hover:bg-emerald-50 border-2 border-slate-200 hover:border-[#059669] text-[#0F2942] hover:text-[#059669] flex items-center justify-center cursor-pointer shrink-0"
+                aria-label={copy.hearTotal}
+                data-testid="floating-speak-total-btn"
+              >
+                <Volume2 className="w-5 h-5" />
+              </button>
+            )}
+
+            {/* Direct 1-Tap Checkout CTA */}
+            <button
+              type="button"
+              onClick={() => setCheckoutOpen(true)}
+              className="flex-1 py-3 px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-sm sm:text-base flex items-center justify-between gap-2 cursor-pointer min-h-[54px]"
+              data-testid="floating-order-now-btn"
+            >
+              <span className="inline-flex items-center gap-2">
+                <span>{copy.orderNow}</span>
+                {shopperMeta.dir === 'rtl' ? (
+                  <ArrowLeft className="w-5 h-5 shrink-0" />
+                ) : (
+                  <ArrowRight className="w-5 h-5 shrink-0" />
+                )}
               </span>
-            </span>
-            <span className="font-extrabold tabular-nums">
-              {formatSAR(cartTotals.subtotal, lang)}
-            </span>
-          </button>
+              <span className="font-extrabold tabular-nums">
+                {formatShopperPrice(cartOrderPreview.grandTotal, shopperLang)}
+              </span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -748,6 +942,7 @@ export default function App() {
         open={pasteModalOpen}
         onClose={() => setPasteModalOpen(false)}
         lang={lang}
+        shopperLang={shopperLang}
         products={products}
         onApplyToCart={handleApplyPastedWhatsAppList}
       />
@@ -756,9 +951,11 @@ export default function App() {
         open={cartOpen}
         onClose={() => setCartOpen(false)}
         lang={lang}
+        shopperLang={shopperLang}
         cart={cart}
         products={products}
         config={config}
+        vipDiscountPercent={activeVipDiscountPercent}
         onChangeQty={handleChangeQty}
         onClearCart={() => setCart([])}
         onProceedCheckout={() => {
@@ -771,6 +968,7 @@ export default function App() {
         open={checkoutOpen}
         onClose={() => setCheckoutOpen(false)}
         lang={lang}
+        shopperLang={shopperLang}
         cart={cart}
         products={products}
         config={config}
@@ -785,17 +983,20 @@ export default function App() {
         order={confirmedOrder}
         config={config}
         lang={lang}
+        shopperLang={shopperLang}
         onClose={() => setConfirmedOrder(null)}
         onOpenInvoice={(order) => {
           setConfirmedOrder(null);
           setInvoiceOrder(order);
         }}
+        onOrderUpdated={(updated) => setConfirmedOrder(updated)}
       />
 
       <CustomerOrdersPortalModal
         open={portalOpen}
         onClose={() => setPortalOpen(false)}
         lang={lang}
+        shopperLang={shopperLang}
         savedPhone={profile.contactPhone}
         onOpenInvoice={(order) => setInvoiceOrder(order)}
         onReorderOrder={handleReorderFromPortal}

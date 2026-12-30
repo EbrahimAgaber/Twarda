@@ -11,10 +11,12 @@ import {
   Globe,
   X,
   Truck,
+  BarChart3,
 } from 'lucide-react';
 import type {
   B2BOrder,
   CreditAccount,
+  DriverAccessStatus,
   Lang,
   OrderStatus,
   PantryListItem,
@@ -24,11 +26,20 @@ import type {
   WholesaleProduct,
 } from '../../../types/tawrida';
 import { DEFAULT_STORE_CONFIG } from '../../../data/tawridaDefaults';
-import { setAdminSessionToken } from '../../../services/tawridaApi';
+import {
+  fetchAdminState,
+  manageAdminDriverAccess,
+  setAdminSessionToken,
+} from '../../../services/tawridaApi';
 import { signOutAdmin } from '../../../services/tawridaFirebase';
 import { TawridaStoreManager } from '../../../services/tawridaStoreManager';
 import { playOrderNotificationSound } from '../../../services/notificationService';
-import { formatSAR, type AdjustedOrderItemInput } from '../../../utils/tawridaLogic';
+import {
+  formatSAR,
+  getAdminOrderAttentionCounts,
+  resolvePublicBaseUrl,
+  type AdjustedOrderItemInput,
+} from '../../../utils/tawridaLogic';
 import { TawridaLogo } from '../TawridaLogo';
 import { AdminOrdersTab } from './AdminOrdersTab';
 import { MorningBatchTab } from './MorningBatchTab';
@@ -36,14 +47,36 @@ import { DriverDeliveryTab } from './DriverDeliveryTab';
 import { AdminCatalogTab } from './AdminCatalogTab';
 import { AdminCreditLedgerTab } from './AdminCreditLedgerTab';
 import { AdminSettingsTab } from './AdminSettingsTab';
+import { AdminAnalyticsTab } from './AdminAnalyticsTab';
 import { OrderAdjustModal } from './OrderAdjustModal';
 import { StoreQrPrintModal, type QrPrintTarget } from './StoreQrPrintModal';
 import {
   AdminRestaurantListModal,
   type RestaurantListTarget,
 } from './AdminRestaurantListModal';
+import { CreditStatementModal } from './CreditStatementModal';
 
-type AdminTab = 'orders' | 'batch' | 'driver' | 'catalog' | 'credit' | 'settings';
+type AdminTab = 'orders' | 'analytics' | 'batch' | 'driver' | 'catalog' | 'credit' | 'settings';
+
+const VALID_ADMIN_TABS: ReadonlySet<AdminTab> = new Set([
+  'orders',
+  'analytics',
+  'batch',
+  'driver',
+  'catalog',
+  'credit',
+  'settings',
+]);
+
+function readInitialAdminTab(): { tab: AdminTab; fromHash: boolean } {
+  try {
+    const hash = window.location.hash.replace(/^#/, '').trim() as AdminTab;
+    if (VALID_ADMIN_TABS.has(hash)) return { tab: hash, fromHash: true };
+  } catch {
+    // ignore
+  }
+  return { tab: 'catalog', fromHash: false };
+}
 
 interface AdminDashboardProps {
   lang: Lang;
@@ -62,18 +95,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenInvoice,
   onPublicDataChanged,
 }) => {
-  const [activeTab, setActiveTab] = useState<AdminTab>('catalog');
+  const initialTabState = readInitialAdminTab();
+  const [activeTab, setActiveTabState] = useState<AdminTab>(initialTabState.tab);
+  const setActiveTab = (next: AdminTab | ((curr: AdminTab) => AdminTab)) => {
+    setActiveTabState((curr) => {
+      const resolved = typeof next === 'function' ? next(curr) : next;
+      try {
+        if (window.location.hash !== `#${resolved}`) {
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${resolved}`);
+        }
+      } catch {
+        // ignore
+      }
+      return resolved;
+    });
+  };
   const [loading, setLoading] = useState(true);
   const [config, setConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
   const [products, setProducts] = useState<WholesaleProduct[]>([]);
   const [orders, setOrders] = useState<B2BOrder[]>([]);
   const [creditAccounts, setCreditAccounts] = useState<CreditAccount[]>([]);
   const [kitchenLists, setKitchenLists] = useState<Record<string, RestaurantKitchenList>>({});
+  const [driverAccessStatus, setDriverAccessStatus] = useState<DriverAccessStatus>({
+    enabled: false,
+    hasPin: false,
+  });
   const [liveOrderAlert, setLiveOrderAlert] = useState<B2BOrder | null>(null);
   const [adjustingOrder, setAdjustingOrder] = useState<B2BOrder | null>(null);
   const [qrPrintTarget, setQrPrintTarget] = useState<QrPrintTarget | null>(null);
   const [kitchenListTarget, setKitchenListTarget] = useState<RestaurantListTarget | null>(null);
+  const [statementAccount, setStatementAccount] = useState<CreditAccount | null>(null);
+  const [settingsDirty, setSettingsDirty] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    fetchAdminState()
+      .then((state) => {
+        if (state.driverAccessStatus) {
+          setDriverAccessStatus(state.driverAccessStatus);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleManageDriverAccess = async (payload: {
+    action: 'setup' | 'rotate' | 'disable';
+    pin?: string;
+  }): Promise<DriverAccessStatus> => {
+    const res = await manageAdminDriverAccess(payload);
+    setDriverAccessStatus(res.driverAccessStatus);
+    return res.driverAccessStatus;
+  };
 
   // Real-time Firestore + Server subscription (identical ergonomics to Quick E-Commerce)
   useEffect(() => {
@@ -99,7 +171,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       },
       onOrders: (nextOrders) => {
         setOrders(nextOrders);
-        if (!didInitialTabSwitch && nextOrders.some((o) => o.status === 'new')) {
+        if (!initialTabState.fromHash && !didInitialTabSwitch && nextOrders.some((o) => o.status === 'new')) {
           didInitialTabSwitch = true;
           setActiveTab((curr) => (curr === 'catalog' && latestProducts.length > 0 ? 'orders' : curr));
         }
@@ -129,7 +201,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleUpdateOrder = async (
     orderId: string,
-    patch: { status?: OrderStatus; paymentStatus?: PaymentStatus }
+    patch: {
+      status?: OrderStatus;
+      paymentStatus?: PaymentStatus;
+      deliveryProofUrl?: string | null;
+      resolveClaim?: { resolutionNote?: string };
+    }
   ) => {
     setErrorMsg('');
     try {
@@ -231,6 +308,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     restaurantName: string;
     contactPhone: string;
     creditLimit: number;
+    discountPercent?: number;
     active: boolean;
     notes?: string;
     regenerateVipToken?: boolean;
@@ -298,18 +376,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const isSessionExpiredError = /401|unauth|session|expired|جلسة|انتهت|تسجيل الدخول/i.test(errorMsg);
 
-  const newOrdersCount = orders.filter((o) => o.status === 'new').length;
+  const attention = getAdminOrderAttentionCounts(orders);
   const pendingStopsCount = orders.filter(
     (o) => o.status !== 'cancelled' && o.status !== 'delivered'
   ).length;
 
-  const tabs: Array<{ id: AdminTab; ar: string; en: string; icon: React.ReactNode; badge?: number }> = [
-    { id: 'orders', ar: 'الطلبات الواردة', en: 'Incoming Orders', icon: <Inbox className="w-4 h-4" />, badge: newOrdersCount },
+  const tabs: Array<{
+    id: AdminTab;
+    ar: string;
+    en: string;
+    icon: React.ReactNode;
+    badge?: number;
+    badgeTone?: 'amber' | 'rose';
+    dot?: boolean;
+  }> = [
+    {
+      id: 'orders',
+      ar: 'الطلبات الواردة',
+      en: 'Incoming Orders',
+      icon: <Inbox className="w-4 h-4" />,
+      badge: attention.totalAttention,
+      badgeTone: attention.openClaims > 0 ? 'rose' : 'amber',
+    },
+    { id: 'analytics', ar: 'الأرباح والمبيعات', en: 'Revenue & Margin', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'batch', ar: 'كشف التجهيز الصباحي', en: 'Morning Batch Sheet', icon: <ClipboardList className="w-4 h-4" /> },
     { id: 'driver', ar: 'مسار السائق', en: 'Driver Run', icon: <Truck className="w-4 h-4" />, badge: pendingStopsCount },
     { id: 'catalog', ar: 'الكتالوج والأسعار', en: 'Catalog Manager', icon: <Package className="w-4 h-4" /> },
     { id: 'credit', ar: 'دفتر الآجل', en: 'Credit Ledger', icon: <BookOpenCheck className="w-4 h-4" /> },
-    { id: 'settings', ar: 'الإعدادات', en: 'Settings', icon: <Settings className="w-4 h-4" /> },
+    { id: 'settings', ar: 'الإعدادات', en: 'Settings', icon: <Settings className="w-4 h-4" />, dot: settingsDirty },
   ];
 
   return (
@@ -394,7 +488,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* Main Content */}
       <main
         className={`max-w-7xl w-full min-w-0 mx-auto px-3 sm:px-5 py-4 sm:py-5 space-y-4 sm:space-y-5 flex-1 ${
-          qrPrintTarget ? 'no-print' : ''
+          qrPrintTarget || statementAccount ? 'no-print' : ''
         }`}
       >
         {/* Tabs */}
@@ -416,9 +510,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {tab.icon}
                 <span>{lang === 'ar' ? tab.ar : tab.en}</span>
                 {typeof tab.badge === 'number' && tab.badge > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-[#F59E0B] text-[#0F2942] text-[11px] font-extrabold tabular-nums">
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums ${
+                      tab.badgeTone === 'rose'
+                        ? 'bg-rose-500 text-white'
+                        : 'bg-[#F59E0B] text-[#0F2942]'
+                    }`}
+                  >
                     {tab.badge}
                   </span>
+                )}
+                {tab.dot && (
+                  <span
+                    className="w-2 h-2 rounded-full bg-[#F59E0B] shrink-0"
+                    title={lang === 'ar' ? 'تغييرات غير محفوظة' : 'Unsaved changes'}
+                    data-testid="admin-tab-dirty-dot"
+                  />
                 )}
               </button>
             );
@@ -464,13 +571,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <AdminOrdersTab
                 orders={orders}
                 lang={lang}
+                creditAccounts={creditAccounts}
+                config={config}
                 onUpdateOrder={handleUpdateOrder}
                 onOpenInvoice={onOpenInvoice}
                 onAdjustOrder={setAdjustingOrder}
               />
             )}
+            {activeTab === 'analytics' && (
+              <AdminAnalyticsTab
+                orders={orders}
+                products={products}
+                lang={lang}
+                onJumpToCatalog={() => setActiveTab('catalog')}
+              />
+            )}
             {activeTab === 'batch' && (
-              <MorningBatchTab orders={orders} config={config} lang={lang} />
+              <MorningBatchTab
+                orders={orders}
+                config={config}
+                lang={lang}
+                products={products}
+                onSaveProduct={handleSaveProduct}
+              />
             )}
             {activeTab === 'driver' && (
               <DriverDeliveryTab
@@ -480,6 +603,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 onUpdateOrder={handleUpdateOrder}
                 onOpenInvoice={onOpenInvoice}
                 onAdjustOrder={setAdjustingOrder}
+                driverAccessStatus={driverAccessStatus}
+                onManageDriverAccess={handleManageDriverAccess}
               />
             )}
             {activeTab === 'catalog' && (
@@ -492,28 +617,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 onDeleteProduct={handleDeleteProduct}
                 onBulkDeleteProducts={handleBulkDeleteProducts}
                 onSaveConfig={handleSaveConfig}
+                onOpenSettings={() => setActiveTab('settings')}
+                onOpenQrPoster={() =>
+                  setQrPrintTarget({
+                    url: `${resolvePublicBaseUrl(config)}/`,
+                    labelAr: 'رابط متجر توريدة السريع للطلب',
+                    labelEn: 'Tawrida Storefront Quick-Order Link',
+                  })
+                }
               />
             )}
             {activeTab === 'credit' && (
               <AdminCreditLedgerTab
                 accounts={creditAccounts}
                 kitchenLists={kitchenLists}
+                orders={orders}
+                config={config}
                 lang={lang}
                 onUpsertAccount={handleUpsertCredit}
                 onRecordPayment={handleRecordPayment}
                 onOpenQrPrint={setQrPrintTarget}
                 onOpenKitchenList={setKitchenListTarget}
+                onOpenStatement={setStatementAccount}
               />
             )}
             {activeTab === 'settings' && (
               <AdminSettingsTab
                 config={config}
                 lang={lang}
-                creditAccounts={creditAccounts}
-                orders={orders}
                 onSaveConfig={handleSaveConfig}
-                onUpsertCredit={handleUpsertCredit}
                 onOpenQrPrint={setQrPrintTarget}
+                onOpenCreditLedger={() => setActiveTab('credit')}
+                onDirtyChange={setSettingsDirty}
               />
             )}
           </>
@@ -543,8 +678,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <StoreQrPrintModal
         target={qrPrintTarget}
         config={config}
+        creditAccounts={creditAccounts}
         lang={lang}
         onClose={() => setQrPrintTarget(null)}
+        onOpenSettings={() => setActiveTab('settings')}
+      />
+
+      <CreditStatementModal
+        account={statementAccount}
+        config={config}
+        lang={lang}
+        onClose={() => setStatementAccount(null)}
       />
     </div>
   );

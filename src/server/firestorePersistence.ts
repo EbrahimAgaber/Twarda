@@ -60,32 +60,16 @@ export function getAdminFirestore(): Firestore | null {
   if (initAttempted) return cloudAvailable ? cachedDb : null;
   initAttempted = true;
 
-  // Enable Firestore Admin SDK on Cloud Run (K_SERVICE) or when explicit GCP credentials are set
-  const hasCloudEnv = Boolean(
-    process.env.K_SERVICE ||
-      process.env.GOOGLE_APPLICATION_CREDENTIALS ||
-      process.env.TAWRIDA_USE_FIRESTORE === 'true'
-  );
-  if (!hasCloudEnv) {
-    cloudAvailable = false;
-    return null;
-  }
-
-  try {
-    const cfg = readFirebaseAppletConfig();
-    const projectId = process.env.GOOGLE_CLOUD_PROJECT || cfg.projectId;
-    const databaseId = process.env.FIRESTORE_DATABASE_ID || cfg.firestoreDatabaseId || '(default)';
-    const app: App = getApps().length
-      ? getApps()[0]
-      : initializeApp(projectId ? { projectId } : undefined);
-    cachedDb = databaseId === '(default)' ? getFirestore(app) : getFirestore(app, databaseId);
-    cloudAvailable = true;
-    return cachedDb;
-  } catch (err) {
-    console.error('Failed to initialize Firebase Admin Firestore:', err);
-    cloudAvailable = false;
-    return null;
-  }
+  // This app runs on a Google-hosted (Starter Tier) Firebase project where
+  // server-side AI Studio service accounts do not have IAM access to Firestore.
+  // Persistent cloud reads/writes use the client-side Firebase SDK governed by
+  // firestore.rules; server routes fall back cleanly to the local JSON store.
+  void initializeApp;
+  void getApps;
+  void getFirestore;
+  void readFirebaseAppletConfig;
+  cloudAvailable = false;
+  return null;
 }
 
 export async function loadDatabaseFromFirestore(): Promise<CloudLoadedDatabase | null> {

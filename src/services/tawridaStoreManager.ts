@@ -539,7 +539,12 @@ export class TawridaStoreManager {
 
   static async updateOrder(
     orderId: string,
-    patch: { status?: OrderStatus; paymentStatus?: PaymentStatus },
+    patch: {
+      status?: OrderStatus;
+      paymentStatus?: PaymentStatus;
+      deliveryProofUrl?: string | null;
+      resolveClaim?: { resolutionNote?: string };
+    },
     currentOrders: B2BOrder[]
   ): Promise<B2BOrder[]> {
     const now = new Date().toISOString();
@@ -550,6 +555,22 @@ export class TawridaStoreManager {
       ...updatedOrder,
       ...(patch.status ? { status: patch.status } : {}),
       ...(patch.paymentStatus ? { paymentStatus: patch.paymentStatus } : {}),
+      ...(patch.deliveryProofUrl !== undefined
+        ? { deliveryProofUrl: patch.deliveryProofUrl || undefined }
+        : {}),
+      ...(patch.status === 'delivered' && !updatedOrder.deliveredAt
+        ? { deliveredAt: now }
+        : {}),
+      ...(patch.resolveClaim && updatedOrder.deliveryClaim
+        ? {
+            deliveryClaim: {
+              ...updatedOrder.deliveryClaim,
+              status: 'resolved',
+              resolvedAt: now,
+              resolutionNote: (patch.resolveClaim.resolutionNote || '').trim(),
+            },
+          }
+        : {}),
       updatedAt: now,
     };
 
@@ -570,6 +591,9 @@ export class TawridaStoreManager {
         await updateOrderInFirestore(orderId, {
           status: updatedOrder.status,
           paymentStatus: updatedOrder.paymentStatus,
+          ...(updatedOrder.deliveryProofUrl ? { deliveryProofUrl: updatedOrder.deliveryProofUrl } : {}),
+          ...(updatedOrder.deliveredAt ? { deliveredAt: updatedOrder.deliveredAt } : {}),
+          ...(updatedOrder.deliveryClaim ? { deliveryClaim: updatedOrder.deliveryClaim } : {}),
           updatedAt: updatedOrder.updatedAt,
         });
         firestoreSaved = true;
@@ -668,6 +692,7 @@ export class TawridaStoreManager {
       restaurantName: string;
       contactPhone: string;
       creditLimit: number;
+      discountPercent?: number;
       active: boolean;
       notes?: string;
       regenerateVipToken?: boolean;
