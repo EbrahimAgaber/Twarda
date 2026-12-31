@@ -1,5 +1,6 @@
 import {
   B2BOrder,
+  CartEntry,
   KitchenHistoryItem,
   KitchenItemTier,
   KitchenSheetEntry,
@@ -10,6 +11,7 @@ import {
 } from '../types/tawrida';
 import {
   buildSearchIndex,
+  getEffectivePrice,
   normalizeArabicDigits,
   normalizeArabicText,
   normalizePhoneKey,
@@ -833,3 +835,151 @@ export function parseAndMatchQuickList(
     unmatchedCount: matchedLines.length - matchedCount,
   };
 }
+
+// =========================================================================
+// ONE-TAP DAILY REORDER SHEET HELPERS (Fill Report, Usual Qty, Sheet Filter)
+// =========================================================================
+
+export type KitchenSheetFilterMode = 'all' | 'missing' | 'in_cart';
+
+export interface KitchenFillCappedItem {
+  product: WholesaleProduct;
+  requested: number;
+  capped: number;
+}
+
+export interface KitchenFillReport {
+  entriesToFill: CartEntry[];
+  filledCount: number;
+  skippedOutOfStock: WholesaleProduct[];
+  cappedItems: KitchenFillCappedItem[];
+  estimatedSubtotal: number;
+}
+
+/**
+ * Computes the authoritative result of a 1-tap kitchen reorder action so the UI can fill
+ * all in-stock items AND immediately flag any out-of-stock or stock-capped items inline.
+ */
+export function planKitchenFillEntries(
+  targets: Array<{ product: WholesaleProduct; quantity: number }>,
+  currentCartMap: Record<string, number> = {}
+): KitchenFillReport {
+  const entriesToFill: CartEntry[] = [];
+  const skippedOutOfStock: WholesaleProduct[] = [];
+  const cappedItems: KitchenFillCappedItem[] = [];
+  let estimatedSubtotal = 0;
+
+  for (const target of targets) {
+    const { product } = target;
+    if (!product || !product.active) continue;
+    if (!product.inStock || product.stockQuantity <= 0) {
+      skippedOutOfStock.push(product);
+      continue;
+    }
+
+    const requested = Math.max(product.moq || 1, Math.round(target.quantity || 1));
+    const capped = Math.min(product.stockQuantity, requested);
+    if (capped < requested) {
+      cappedItems.push({ product, requested, capped });
+    }
+
+    const existingQty = currentCartMap[product.id] || 0;
+    const effectiveQty = Math.min(product.stockQuantity, Math.max(existingQty, capped));
+    entriesToFill.push({ productId: product.id, quantity: effectiveQty });
+    estimatedSubtotal += getEffectivePrice(product, effectiveQty) * effectiveQty;
+  }
+
+  return {
+    entriesToFill,
+    filledCount: entriesToFill.length,
+    skippedOutOfStock,
+    cappedItems,
+    estimatedSubtotal: Math.round(estimatedSubtotal * 100) / 100,
+  };
+}
+
+/**
+ * Saves a chef's current cart quantities into their personal pinned kitchen sheet
+ * as updated usual quantities (`defaultQty`) without losing existing saved items or tiers.
+ */
+export function mergeCartIntoPinnedList(
+  currentCart: CartEntry[],
+  existingPinned: PantryListItem[],
+  productMap: ReadonlyMap<string, WholesaleProduct>
+): PantryListItem[] {
+  const byId = new Map<string, PantryListItem>(
+    existingPinned.map((item) => [item.productId, { ...item }])
+  );
+
+  for (const entry of currentCart) {
+    if (!entry?.productId || !Number.isFinite(entry.quantity) || entry.quantity <= 0) continue;
+    const prod = productMap.get(entry.productId);
+    if (!prod || !prod.active) continue;
+    const prev = byId.get(entry.productId);
+    const qty = Math.max(prod.moq || 1, Math.round(entry.quantity));
+    byId.set(entry.productId, {
+      ...(prev || { productId: entry.productId }),
+      productId: entry.productId,
+      defaultQty: qty,
+    });
+  }
+
+  return Array.from(byId.values());
+}
+
+/**
+ * Updates (or pins) a single product's usual quantity on the chef's device.
+ */
+export function updateSinglePinnedUsualQty(
+  productId: string,
+  usualQty: number,
+  existingPinned: PantryListItem[],
+  minQty = 1
+): PantryListItem[] {
+  const cleanQty = Math.max(minQty, Math.min(9999, Math.round(usualQty || 1)));
+  let found = false;
+  const next = existingPinned.map((item) => {
+    if (item.productId !== productId) return item;
+    found = true;
+    return { ...item, defaultQty: cleanQty };
+  });
+  if (!found) {
+    next.push({ productId, defaultQty: cleanQty });
+  }
+  return next;
+}
+
+/**
+ * Filters a chef's Kitchen Sheet by completion state (`all` / `missing` / `in_cart`)
+ * and instant multilingual text search (Arabic, English, SKU, or localized name).
+ */
+export function filterKitchenSheetEntries(
+  entries: KitchenSheetEntry[],
+  params: {
+    query?: string;
+    filterMode?: KitchenSheetFilterMode;
+    cartMap: Record<string, number>;
+    getLocalizedName?: (product: WholesaleProduct) => string;
+  }
+): KitchenSheetEntry[] {
+  const { query = '', filterMode = 'all', cartMap, getLocalizedName } = params;
+  const normQuery = normalizeArabicText(query);
+  const tokens = normQuery ? normQuery.split(/\s+/).filter(Boolean) : [];
+
+  return entries.filter((entry) => {
+    const qtyInCart = cartMap[entry.product.id] || 0;
+    if (filterMode === 'missing' && qtyInCart > 0) return false;
+    if (filterMode === 'in_cart' && qtyInCart <= 0) return false;
+
+    if (tokens.length > 0) {
+      const locName = getLocalizedName ? getLocalizedName(entry.product) : '';
+      const hay = normalizeArabicText(
+        `${entry.product.nameAr} ${entry.product.nameEn} ${entry.product.sku} ${locName}`
+      );
+      if (!tokens.every((tok) => hay.includes(tok))) return false;
+    }
+
+    return true;
+  });
+}
+

@@ -18,7 +18,17 @@ import {
   CalendarDays,
   Trash2,
   Volume2,
+  Search,
+  AlertTriangle,
+  BookmarkCheck,
+  X,
 } from 'lucide-react';
+import {
+  filterKitchenSheetEntries,
+  planKitchenFillEntries,
+  type KitchenFillReport,
+  type KitchenSheetFilterMode,
+} from '../../utils/kitchenListLogic';
 import type {
   CartEntry,
   KitchenItemTier,
@@ -28,6 +38,10 @@ import type {
   WeeklyOrderTemplate,
 } from '../../types/tawrida';
 import { getEffectivePrice } from '../../utils/tawridaLogic';
+import {
+  resolveCategoryFallbackImage,
+  resolveSafeProductImageUrl,
+} from '../../utils/firestoreSanitizers';
 import {
   formatSpokenProduct,
   isSpeechSynthesisSupported,
@@ -52,6 +66,7 @@ interface MyKitchenSheetProps {
   entries: KitchenSheetEntry[];
   restaurantName?: string;
   totalOrders: number;
+  pantryLinkActive?: boolean;
   cartMap: Record<string, number>;
   cartCount: number;
   cartSubtotal: number;
@@ -61,6 +76,8 @@ interface MyKitchenSheetProps {
   currentCart?: CartEntry[];
   onSaveTemplate?: (payload: { name: string; dayTag: TemplateDayTag; items: CartEntry[] }) => void;
   onDeleteTemplate?: (templateId: string) => void;
+  onSaveUsualQty?: (productId: string, usualQty: number) => void;
+  onSaveCartAsDailySheet?: () => void;
   onFillEntries: (entries: CartEntry[]) => void;
   onAddProduct: (productId: string, initialQty?: number) => void;
   onChangeQty: (productId: string, nextQty: number) => void;
@@ -136,6 +153,7 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
   entries,
   restaurantName,
   totalOrders,
+  pantryLinkActive = false,
   cartMap,
   cartCount,
   cartSubtotal,
@@ -145,6 +163,8 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
   currentCart = [],
   onSaveTemplate,
   onDeleteTemplate,
+  onSaveUsualQty,
+  onSaveCartAsDailySheet,
   onFillEntries,
   onAddProduct,
   onChangeQty,
@@ -159,6 +179,10 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
   const [searching, setSearching] = useState(false);
   const [lookupFeedback, setLookupFeedback] = useState('');
   const [filledFeedback, setFilledFeedback] = useState<'daily' | 'all' | 'repeat' | string | null>(null);
+  const [fillReport, setFillReport] = useState<KitchenFillReport | null>(null);
+  const [sheetSearch, setSheetSearch] = useState('');
+  const [sheetFilter, setSheetFilter] = useState<KitchenSheetFilterMode>('all');
+  const [savedUsualId, setSavedUsualId] = useState<string | null>(null);
   const [showSaveTemplateForm, setShowSaveTemplateForm] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [templateDayTag, setTemplateDayTag] = useState<TemplateDayTag>('any');
@@ -201,9 +225,44 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
     [dailyEntries]
   );
 
+  const sheetStats = useMemo(() => {
+    const total = inStockEntries.length;
+    let inCartCount = 0;
+    for (const e of inStockEntries) {
+      if ((cartMap[e.product.id] || 0) > 0) inCartCount += 1;
+    }
+    const missingCount = Math.max(0, total - inCartCount);
+    const pct = total > 0 ? Math.min(100, Math.round((inCartCount / total) * 100)) : 0;
+    return { total, inCartCount, missingCount, pct };
+  }, [inStockEntries, cartMap]);
+
+  const filteredEntries = useMemo(
+    () =>
+      filterKitchenSheetEntries(entries, {
+        query: sheetSearch,
+        filterMode: sheetFilter,
+        cartMap,
+        getLocalizedName: (product) => getLocalizedProductName(product, activeLang),
+      }),
+    [entries, sheetSearch, sheetFilter, cartMap, activeLang]
+  );
+
   const triggerFillFeedback = (mode: string) => {
     setFilledFeedback(mode);
-    window.setTimeout(() => setFilledFeedback((prev) => (prev === mode ? null : prev)), 2200);
+    window.setTimeout(() => setFilledFeedback((prev) => (prev === mode ? null : prev)), 2400);
+  };
+
+  const handleSaveSingleUsual = (productId: string, qty: number) => {
+    if (!onSaveUsualQty) return;
+    onSaveUsualQty(productId, qty);
+    setSavedUsualId(productId);
+    window.setTimeout(() => setSavedUsualId((prev) => (prev === productId ? null : prev)), 2000);
+  };
+
+  const handleSaveCurrentCartAsDaily = () => {
+    if (!onSaveCartAsDailySheet || currentCart.length === 0) return;
+    onSaveCartAsDailySheet();
+    triggerFillFeedback('saved-daily');
   };
 
   const handleCreateTemplate = (e: React.FormEvent) => {
@@ -369,24 +428,28 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
   };
 
   const handleFillDaily = () => {
-    if (inStockDaily.length === 0) return;
-    onFillEntries(
-      inStockDaily.map((e) => ({
-        productId: e.product.id,
-        quantity: Math.min(e.product.stockQuantity, Math.max(e.product.moq || 1, e.defaultQty)),
-      }))
+    if (dailyEntries.length === 0) return;
+    const report = planKitchenFillEntries(
+      dailyEntries.map((e) => ({ product: e.product, quantity: e.defaultQty })),
+      cartMap
     );
+    setFillReport(report);
+    if (report.entriesToFill.length > 0) {
+      onFillEntries(report.entriesToFill);
+    }
     triggerFillFeedback('daily');
   };
 
   const handleFillAll = () => {
-    if (inStockEntries.length === 0) return;
-    onFillEntries(
-      inStockEntries.map((e) => ({
-        productId: e.product.id,
-        quantity: Math.min(e.product.stockQuantity, Math.max(e.product.moq || 1, e.defaultQty)),
-      }))
+    if (entries.length === 0) return;
+    const report = planKitchenFillEntries(
+      entries.map((e) => ({ product: e.product, quantity: e.defaultQty })),
+      cartMap
     );
+    setFillReport(report);
+    if (report.entriesToFill.length > 0) {
+      onFillEntries(report.entriesToFill);
+    }
     triggerFillFeedback('all');
   };
 
@@ -477,6 +540,21 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
           </button>
         )}
 
+        {currentCart.length > 0 && onSaveCartAsDailySheet && (
+          <button
+            type="button"
+            onClick={handleSaveCurrentCartAsDaily}
+            className="w-full p-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 flex items-center justify-between gap-2 text-xs sm:text-sm font-extrabold text-[#0F2942] cursor-pointer min-h-[46px]"
+            data-testid="empty-hub-save-daily-btn"
+          >
+            <span className="inline-flex items-center gap-2">
+              <BookmarkCheck className="w-4 h-4 text-[#059669]" />
+              <span>{copy.saveCartAsDailySheetBtn(currentCart.length)}</span>
+            </span>
+            <DirArrow className="w-4 h-4 text-[#059669]" />
+          </button>
+        )}
+
         {/* Unified Phone Lookup Bar (loads both Kitchen Frequency Sheet & Last Order) */}
         <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <span className="text-xs font-bold text-slate-600">
@@ -560,7 +638,7 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
             aria-label={`${copy.addBtn} ${productTitle}`}
           >
             <img
-              src={product.imageUrl || '/images/catalog/fresh-vegetables.jpg'}
+              src={resolveSafeProductImageUrl(product.imageUrl, product.category)}
               alt={productTitle}
               loading="lazy"
               decoding="async"
@@ -570,7 +648,7 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
                 const img = e.currentTarget;
                 if (!img.dataset.fallbackApplied) {
                   img.dataset.fallbackApplied = '1';
-                  img.src = '/images/catalog/fresh-vegetables.jpg';
+                  img.src = resolveCategoryFallbackImage(product.category);
                 }
               }}
               className="w-full h-full object-cover"
@@ -601,6 +679,10 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
                 {formatShopperPrice(unitPrice, activeLang)}
               </span>
               <span className="text-[#059669] font-semibold"> / {unitLabel}</span>
+              <span className="mx-1 text-slate-300">·</span>
+              <span className="font-bold text-slate-600">
+                {copy.usualQtyLabel(entry.defaultQty)}
+              </span>
               {packSpec && (
                 <>
                   <span className="mx-1 text-slate-300">·</span>
@@ -608,6 +690,22 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
                 </>
               )}
             </p>
+            {qtyInCart > 0 && qtyInCart !== entry.defaultQty && onSaveUsualQty && (
+              <button
+                type="button"
+                onClick={() => handleSaveSingleUsual(product.id, qtyInCart)}
+                className="mt-1 inline-flex items-center gap-1 text-[11px] font-extrabold text-[#059669] hover:text-[#047857] cursor-pointer"
+                data-testid={`kitchen-save-usual-${product.sku}`}
+              >
+                <BookmarkCheck className="w-3.5 h-3.5" />
+                <span>{copy.saveUsualQtyBtn} ({qtyInCart})</span>
+              </button>
+            )}
+            {savedUsualId === product.id && (
+              <p className="mt-0.5 text-[11px] font-bold text-[#059669]">
+                ✓ {copy.usualQtySavedMsg}
+              </p>
+            )}
           </div>
         </div>
 
@@ -637,33 +735,45 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
           )}
 
           {outOfStock ? (
-            <span className="px-2.5 py-1.5 rounded-lg bg-slate-200 text-slate-500 text-[11px] font-bold">
+            <span className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-extrabold">
               {copy.outBadge}
             </span>
           ) : qtyInCart > 0 ? (
-            <div className="flex items-center gap-1 bg-white border-2 border-[#059669] rounded-xl p-0.5 min-h-[44px]">
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeQty(product.id, qtyInCart <= product.moq ? 0 : qtyInCart - 1)
-                }
-                className="w-9 h-9 rounded-lg hover:bg-slate-100 text-[#0F2942] flex items-center justify-center cursor-pointer"
-                aria-label={copy.decreaseQty}
-              >
-                <Minus className="w-4 h-4" />
-              </button>
-              <span className="w-7 text-center text-sm font-extrabold text-[#0F2942] tabular-nums">
-                {qtyInCart}
-              </span>
-              <button
-                type="button"
-                disabled={qtyInCart >= product.stockQuantity}
-                onClick={() => onChangeQty(product.id, qtyInCart + 1)}
-                className="w-9 h-9 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer"
-                aria-label={copy.increaseQty}
-              >
-                <Plus className="w-4 h-4" />
-              </button>
+            <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 bg-white border-2 border-[#059669] rounded-xl p-0.5 min-h-[44px]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeQty(product.id, qtyInCart <= product.moq ? 0 : qtyInCart - 1)
+                  }
+                  className="w-9 h-9 rounded-lg hover:bg-slate-100 text-[#0F2942] flex items-center justify-center cursor-pointer"
+                  aria-label={copy.decreaseQty}
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <span className="w-7 text-center text-sm font-extrabold text-[#0F2942] tabular-nums">
+                  {qtyInCart}
+                </span>
+                <button
+                  type="button"
+                  disabled={qtyInCart >= product.stockQuantity}
+                  onClick={() => onChangeQty(product.id, qtyInCart + 1)}
+                  className="w-9 h-9 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer"
+                  aria-label={copy.increaseQty}
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+              {product.stockQuantity >= qtyInCart + 5 && (
+                <button
+                  type="button"
+                  onClick={() => onChangeQty(product.id, Math.min(product.stockQuantity, qtyInCart + 5))}
+                  className="hidden sm:inline-flex items-center justify-center px-2 h-11 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[#059669] text-xs font-extrabold tabular-nums cursor-pointer"
+                  data-testid={`kitchen-bump5-${product.sku}`}
+                >
+                  +5
+                </button>
+              )}
             </div>
           ) : (
             <button
@@ -686,15 +796,19 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
     );
   };
 
-  const tierGroups: Array<{ tier: KitchenItemTier; items: KitchenSheetEntry[] }> = hasFrequencyTiers
-    ? (
-        [
-          { tier: 'daily' as const, items: dailyEntries },
-          { tier: 'regular' as const, items: regularEntries },
-          { tier: 'occasional' as const, items: occasionalEntries },
-        ]
-      ).filter((g) => g.items.length > 0)
-    : [];
+  const filteredTierGroups: Array<{ tier: KitchenItemTier; items: KitchenSheetEntry[] }> =
+    hasFrequencyTiers
+      ? (
+          [
+            { tier: 'daily' as const, items: filteredEntries.filter((e) => e.tier === 'daily') },
+            { tier: 'regular' as const, items: filteredEntries.filter((e) => e.tier === 'regular') },
+            {
+              tier: 'occasional' as const,
+              items: filteredEntries.filter((e) => e.tier === 'occasional'),
+            },
+          ]
+        ).filter((g) => g.items.length > 0)
+      : [];
 
   return (
     <section
@@ -727,6 +841,11 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
                 ? copy.kitchenAutoRanked(totalOrders)
                 : copy.kitchenEssentialsSub}
             </p>
+            {pantryLinkActive && (
+              <p className="text-[11px] text-[#34D399] font-bold mt-0.5">
+                ✓ {copy.pantryLinkRememberedBadge}
+              </p>
+            )}
           </div>
         </button>
 
@@ -759,17 +878,17 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
             <button
               type="button"
               onClick={handleFillDaily}
-              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-extrabold cursor-pointer min-h-[44px]"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-extrabold cursor-pointer min-h-[46px]"
               data-testid="fill-daily-staples-btn"
             >
               {filledFeedback === 'daily' ? (
                 <>
-                  <CheckCircle2 className="w-4 h-4" />
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
                   <span>{copy.fillDailyDone}</span>
                 </>
               ) : (
                 <>
-                  <Zap className="w-4 h-4" />
+                  <Zap className="w-4 h-4 shrink-0" />
                   <span>
                     {copy.fillDaily} ({inStockDaily.length})
                   </span>
@@ -784,9 +903,9 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
               data-testid="fill-all-kitchen-btn"
             >
               {filledFeedback === 'all' ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#059669]" />
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#059669] shrink-0" />
               ) : (
-                <ShoppingBag className="w-3.5 h-3.5 text-[#059669]" />
+                <ShoppingBag className="w-3.5 h-3.5 text-[#059669] shrink-0" />
               )}
               <span>
                 {copy.fillFull} ({inStockEntries.length})
@@ -797,17 +916,17 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
           <button
             type="button"
             onClick={handleFillAll}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-extrabold cursor-pointer min-h-[44px]"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-extrabold cursor-pointer min-h-[46px]"
             data-testid="fill-all-kitchen-btn"
           >
             {filledFeedback === 'all' ? (
               <>
-                <CheckCircle2 className="w-4 h-4" />
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{copy.fillFullDone}</span>
               </>
             ) : (
               <>
-                <Zap className="w-4 h-4" />
+                <Zap className="w-4 h-4 shrink-0" />
                 <span>
                   {copy.fillFull} ({inStockEntries.length})
                 </span>
@@ -833,7 +952,94 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
             </span>
           </button>
         )}
+
+        {currentCart.length > 0 && onSaveCartAsDailySheet && (
+          <button
+            type="button"
+            onClick={handleSaveCurrentCartAsDaily}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-50 text-[#0F2942] text-xs font-extrabold cursor-pointer min-h-[44px]"
+            data-testid="save-cart-daily-sheet-btn"
+          >
+            {filledFeedback === 'saved-daily' ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#059669]" />
+                <span className="text-[#059669]">{copy.savedCartAsDailyMsg}</span>
+              </>
+            ) : (
+              <>
+                <BookmarkCheck className="w-3.5 h-3.5 text-[#059669]" />
+                <span>{copy.saveCartAsDailySheetBtn(currentCart.length)}</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
+
+      {/* Live Reorder Completion Progress Strip */}
+      {sheetStats.total > 0 && (
+        <div className="px-3.5 sm:px-5 py-2 bg-white border-b border-slate-100 flex items-center gap-3">
+          <span
+            className="text-[11px] font-extrabold text-[#0F2942] tabular-nums shrink-0"
+            data-testid="kitchen-sheet-progress-label"
+          >
+            {copy.sheetProgressLabel(sheetStats.inCartCount, sheetStats.total)}
+          </span>
+          <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full bg-[#059669] transition-all duration-300 rounded-full"
+              style={{ width: `${sheetStats.pct}%` }}
+            />
+          </div>
+          <span className="text-[11px] font-extrabold text-[#059669] tabular-nums shrink-0">
+            {sheetStats.pct}%
+          </span>
+        </div>
+      )}
+
+      {/* Inline 1-Tap Fill Status & Out-of-Stock Alert Banner */}
+      {fillReport && (
+        <div
+          className={`px-3.5 sm:px-5 py-2.5 border-b flex items-start justify-between gap-2.5 text-xs ${
+            fillReport.skippedOutOfStock.length > 0 || fillReport.cappedItems.length > 0
+              ? 'bg-amber-50 border-amber-200 text-amber-950'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+          }`}
+          data-testid="kitchen-fill-report-banner"
+        >
+          <div className="space-y-1 min-w-0">
+            <p className="font-extrabold flex items-center gap-1.5">
+              {fillReport.skippedOutOfStock.length > 0 ? (
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
+              )}
+              <span>{copy.fillAlertFilled(fillReport.filledCount)}</span>
+            </p>
+            {fillReport.skippedOutOfStock.length > 0 && (
+              <p className="font-bold text-amber-900">
+                {copy.fillAlertOutOfStock(
+                  fillReport.skippedOutOfStock
+                    .map((p) => getLocalizedProductName(p, activeLang))
+                    .join('، ')
+                )}
+              </p>
+            )}
+            {fillReport.cappedItems.length > 0 && (
+              <p className="font-semibold text-amber-800">
+                {copy.fillAlertCapped(fillReport.cappedItems.length)}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setFillReport(null)}
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0 cursor-pointer"
+            aria-label="Dismiss"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Standing Weekly Templates */}
       {(sortedTemplates.length > 0 || onSaveTemplate) && (
@@ -844,9 +1050,70 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
 
       {/* Expandable Compact Order Sheet */}
       {expanded && (
-        <div className="p-3.5 sm:p-4 space-y-4">
-          {hasFrequencyTiers ? (
-            tierGroups.map((group) => {
+        <div className="p-3.5 sm:p-4 space-y-3.5">
+          {/* In-Sheet Search & Missing/In-Cart Filter */}
+          {entries.length >= 3 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px]">
+                <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                <input
+                  type="text"
+                  value={sheetSearch}
+                  onChange={(e) => setSheetSearch(e.target.value)}
+                  placeholder={copy.sheetSearchPlaceholder}
+                  className="w-full ps-9 pe-8 py-2 rounded-xl border border-slate-200 bg-[#F8FAFC] focus:bg-white text-xs sm:text-sm font-medium text-[#0F172A] min-h-[40px]"
+                  data-testid="kitchen-sheet-search-input"
+                />
+                {sheetSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setSheetSearch('')}
+                    className="absolute top-1/2 -translate-y-1/2 end-2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    aria-label={copy.clearSearchAria}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold">
+                {(
+                  [
+                    { id: 'all' as const, label: `${copy.sheetFilterAll} (${entries.length})` },
+                    {
+                      id: 'missing' as const,
+                      label: `${copy.sheetFilterMissing} (${sheetStats.missingCount})`,
+                    },
+                    {
+                      id: 'in_cart' as const,
+                      label: `${copy.sheetFilterInCart} (${sheetStats.inCartCount})`,
+                    },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSheetFilter(tab.id)}
+                    className={`px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors tabular-nums ${
+                      sheetFilter === tab.id
+                        ? 'bg-[#0F2942] text-white'
+                        : 'text-slate-600 hover:text-[#0F2942]'
+                    }`}
+                    data-testid={`kitchen-filter-${tab.id}`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {filteredEntries.length === 0 ? (
+            <div className="py-6 text-center text-xs font-semibold text-slate-500">
+              {copy.noSheetFilterMatches}
+            </div>
+          ) : hasFrequencyTiers ? (
+            filteredTierGroups.map((group) => {
               const meta = TIER_META[group.tier];
               const tierTitle =
                 group.tier === 'daily'
@@ -884,7 +1151,7 @@ export const MyKitchenSheet: React.FC<MyKitchenSheetProps> = ({
             })
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              {entries.map(renderEntryRow)}
+              {filteredEntries.map(renderEntryRow)}
             </div>
           )}
 

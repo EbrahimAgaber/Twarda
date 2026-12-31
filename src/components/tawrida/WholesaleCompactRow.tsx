@@ -21,6 +21,10 @@ import {
   getLocalizedProductName,
   getLocalizedUnitLabel,
 } from '../../utils/productI18n';
+import {
+  resolveCategoryFallbackImage,
+  resolveSafeProductImageUrl,
+} from '../../utils/firestoreSanitizers';
 
 interface WholesaleCompactRowProps {
   product: WholesaleProduct;
@@ -147,7 +151,7 @@ export const WholesaleCompactRow: React.FC<WholesaleCompactRowProps> = React.mem
             aria-label={`${copy.addBtn} ${title}`}
           >
             <img
-              src={product.imageUrl || '/images/catalog/fresh-vegetables.jpg'}
+              src={resolveSafeProductImageUrl(product.imageUrl, product.category)}
               alt={title}
               loading="lazy"
               decoding="async"
@@ -158,7 +162,7 @@ export const WholesaleCompactRow: React.FC<WholesaleCompactRowProps> = React.mem
                 const img = e.currentTarget;
                 if (!img.dataset.fallbackApplied) {
                   img.dataset.fallbackApplied = '1';
-                  img.src = '/images/catalog/fresh-vegetables.jpg';
+                  img.src = resolveCategoryFallbackImage(product.category);
                 }
               }}
               className={`w-full h-full object-cover ${outOfStock ? 'grayscale opacity-60' : ''}`}

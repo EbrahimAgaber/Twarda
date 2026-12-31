@@ -21,6 +21,10 @@ import {
   getLocalizedProductName,
   getLocalizedUnitLabel,
 } from '../../utils/productI18n';
+import {
+  resolveCategoryFallbackImage,
+  resolveSafeProductImageUrl,
+} from '../../utils/firestoreSanitizers';
 
 interface WholesaleProductCardProps {
   product: WholesaleProduct;
@@ -37,6 +41,7 @@ interface WholesaleProductCardProps {
 
 const ProductImage: React.FC<{
   src: string;
+  category?: string;
   alt: string;
   sku: string;
   qtyInCart: number;
@@ -52,6 +57,7 @@ const ProductImage: React.FC<{
 }> = React.memo(
   ({
     src,
+    category,
     alt,
     sku,
     qtyInCart,
@@ -85,7 +91,7 @@ const ProductImage: React.FC<{
         data-testid={`product-image-tap-${sku}`}
       >
         <img
-          src={src || '/images/catalog/takeaway-packaging.jpg'}
+          src={resolveSafeProductImageUrl(src, category)}
           alt={alt}
           loading="lazy"
           decoding="async"
@@ -96,7 +102,7 @@ const ProductImage: React.FC<{
             const img = e.currentTarget;
             if (!img.dataset.fallbackApplied) {
               img.dataset.fallbackApplied = '1';
-              img.src = '/images/catalog/takeaway-packaging.jpg';
+              img.src = resolveCategoryFallbackImage(category);
             }
           }}
           className={`w-full h-full object-cover ${outOfStock ? 'grayscale opacity-55' : ''}`}
@@ -257,6 +263,7 @@ export const WholesaleProductCard: React.FC<WholesaleProductCardProps> = React.m
         <div>
           <ProductImage
             src={product.imageUrl}
+            category={product.category}
             alt={title}
             sku={product.sku}
             qtyInCart={qtyInCart}

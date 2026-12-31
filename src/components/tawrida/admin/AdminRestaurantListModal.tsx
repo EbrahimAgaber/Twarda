@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   ClipboardPaste,
@@ -9,17 +9,32 @@ import {
   Save,
   Sparkles,
   CheckCircle2,
+  Copy,
+  MessageCircle,
+  Link2,
 } from 'lucide-react';
 import type {
   Lang,
   PantryListItem,
+  StoreConfig,
   WholesaleProduct,
 } from '../../../types/tawrida';
-import { formatSAR, getEffectivePrice, normalizeArabicText } from '../../../utils/tawridaLogic';
+import {
+  formatSAR,
+  getEffectivePrice,
+  normalizeArabicText,
+  normalizePhoneKey,
+  resolvePublicBaseUrl,
+} from '../../../utils/tawridaLogic';
 import {
   classifyKitchenTier,
   parseAndMatchQuickList,
 } from '../../../utils/kitchenListLogic';
+import {
+  buildKitchenPantryShareUrl,
+  buildKitchenPantryWhatsAppUrl,
+  hashPhoneForPantry,
+} from '../../../utils/firestoreSanitizers';
 
 export interface RestaurantListTarget {
   restaurantName: string;
@@ -31,6 +46,7 @@ export interface RestaurantListTarget {
 interface AdminRestaurantListModalProps {
   target: RestaurantListTarget | null;
   products: WholesaleProduct[];
+  config?: StoreConfig;
   lang: Lang;
   onClose: () => void;
   onSave: (payload: {
@@ -43,6 +59,7 @@ interface AdminRestaurantListModalProps {
 export const AdminRestaurantListModal: React.FC<AdminRestaurantListModalProps> = ({
   target,
   products,
+  config,
   lang,
   onClose,
   onSave,
@@ -55,6 +72,56 @@ export const AdminRestaurantListModal: React.FC<AdminRestaurantListModalProps> =
   const [catalogSearch, setCatalogSearch] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [pantryHash, setPantryHash] = useState('');
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const norm = normalizePhoneKey(contactPhone);
+    if (norm.length < 8) {
+      setPantryHash('');
+      return;
+    }
+    hashPhoneForPantry(contactPhone)
+      .then((h) => {
+        if (active) setPantryHash(h);
+      })
+      .catch(() => {
+        if (active) setPantryHash('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [contactPhone]);
+
+  const pantryShareUrl = useMemo(() => {
+    if (!pantryHash) return '';
+    const baseUrl = config ? resolvePublicBaseUrl(config) : window.location.origin;
+    return buildKitchenPantryShareUrl(baseUrl, pantryHash);
+  }, [pantryHash, config]);
+
+  const pantryWhatsAppUrl = useMemo(() => {
+    if (!pantryShareUrl) return '';
+    return buildKitchenPantryWhatsAppUrl({
+      phone: contactPhone,
+      restaurantName: restaurantName || contactPhone,
+      storeNameAr: config?.storeNameAr,
+      storeNameEn: config?.storeNameEn,
+      shareUrl: pantryShareUrl,
+      lang,
+    });
+  }, [pantryShareUrl, contactPhone, restaurantName, config, lang]);
+
+  const handleCopyPantryLink = async () => {
+    if (!pantryShareUrl) return;
+    try {
+      await navigator.clipboard.writeText(pantryShareUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const activeProducts = useMemo(() => products.filter((p) => p.active), [products]);
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
@@ -151,8 +218,12 @@ export const AdminRestaurantListModal: React.FC<AdminRestaurantListModalProps> =
 
   const handleSaveSubmit = async () => {
     setErrorMsg('');
-    if (!contactPhone.trim()) {
-      setErrorMsg(lang === 'ar' ? 'رقم جوال المطعم مطلوب.' : 'Restaurant phone is required.');
+    if (normalizePhoneKey(contactPhone).length < 8) {
+      setErrorMsg(
+        lang === 'ar'
+          ? 'يرجى إدخال رقم جوال صحيح للمطعم (8 أرقام على الأقل).'
+          : 'Please enter a valid restaurant phone number (at least 8 digits).'
+      );
       return;
     }
     setSaving(true);
@@ -238,6 +309,64 @@ export const AdminRestaurantListModal: React.FC<AdminRestaurantListModalProps> =
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm tabular-nums"
                 />
               </label>
+            </div>
+          )}
+
+          {/* Private 1-Tap Chef Reorder Link Bar */}
+          {pantryShareUrl && (
+            <div
+              className="p-3.5 rounded-xl bg-sky-50/70 border border-sky-200 space-y-2"
+              data-testid="admin-kitchen-share-link-bar"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[#0F2942]">
+                  <Link2 className="w-4 h-4 text-[#059669]" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'رابط القائمة اليومية الخاص بالمطعم (يُحفظ تلقائياً على جوال الشيف)'
+                      : 'Private 1-Tap Kitchen Reorder Link (auto-saved on chef phone)'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyPantryLink}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-[#0F2942] text-xs font-bold cursor-pointer min-h-[34px]"
+                    data-testid="admin-copy-pantry-link-btn"
+                  >
+                    {copiedLink ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#059669]" />
+                        <span className="text-[#059669]">
+                          {lang === 'ar' ? 'تم النسخ' : 'Copied'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{lang === 'ar' ? 'نسخ الرابط' : 'Copy Link'}</span>
+                      </>
+                    )}
+                  </button>
+                  {pantryWhatsAppUrl && (
+                    <a
+                      href={pantryWhatsAppUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold min-h-[34px]"
+                      data-testid="admin-whatsapp-pantry-link-btn"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>{lang === 'ar' ? 'إرسال للشيف واتساب' : 'WhatsApp Chef'}</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                {lang === 'ar'
+                  ? 'احفظ القائمة أولاً ثم أرسل الرابط للشيف ليفتح قائمته اليومية بضغطة واحدة بدون كتابة رقم الجوال.'
+                  : 'Save the list first, then send this link so the chef opens their daily sheet in one tap without typing a phone number.'}
+              </p>
             </div>
           )}
 

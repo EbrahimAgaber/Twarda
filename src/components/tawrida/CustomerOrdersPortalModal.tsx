@@ -27,11 +27,7 @@ import type {
   Lang,
   OrderStatus,
 } from '../../types/tawrida';
-import {
-  fetchCustomerPortal,
-  submitCustomerDeliveryClaim,
-  uploadCustomerBankReceipt,
-} from '../../services/tawridaApi';
+import { TawridaStoreManager } from '../../services/tawridaStoreManager';
 import { compressImageToUploadDataUrl } from '../../utils/imageUploader';
 import {
   formatShopperPrice,
@@ -47,6 +43,7 @@ interface CustomerOrdersPortalModalProps {
   lang: Lang;
   shopperLang?: ShopperLang;
   savedPhone?: string;
+  vipToken?: string | null;
   onOpenInvoice: (order: B2BOrder) => void;
   onReorderOrder: (order: B2BOrder) => void;
 }
@@ -119,6 +116,7 @@ export const CustomerOrdersPortalModal: React.FC<CustomerOrdersPortalModalProps>
   lang,
   shopperLang,
   savedPhone,
+  vipToken,
   onOpenInvoice,
   onReorderOrder,
 }) => {
@@ -146,21 +144,17 @@ export const CustomerOrdersPortalModal: React.FC<CustomerOrdersPortalModalProps>
     setUploadingReceiptOrderNum(order.orderNumber);
     try {
       const dataUrl = await compressImageToUploadDataUrl(file, {
-        maxWidth: 960,
-        maxHeight: 960,
-        quality: 0.78,
+        maxWidth: 720,
+        maxHeight: 720,
+        quality: 0.68,
       });
-      const res = await uploadCustomerBankReceipt({
-        orderNumber: order.orderNumber,
-        contactPhone: order.contactPhone,
-        imageDataUrl: dataUrl,
-      });
+      const updatedOrder = await TawridaStoreManager.uploadCustomerBankReceipt(order, dataUrl);
       setResult((prev) =>
         prev
           ? {
               ...prev,
               orders: prev.orders.map((o) =>
-                o.id === res.order.id ? res.order : o
+                o.id === updatedOrder.id ? updatedOrder : o
               ),
             }
           : prev
@@ -184,7 +178,7 @@ export const CustomerOrdersPortalModal: React.FC<CustomerOrdersPortalModalProps>
       setLoading(true);
       setError('');
       try {
-        const data = await fetchCustomerPortal(cleaned);
+        const data = await TawridaStoreManager.lookupCustomerPortal(cleaned, vipToken);
         setResult(data);
       } catch (err) {
         setError(err instanceof Error ? err.message : copy.lookupOrdersErr);
@@ -192,7 +186,7 @@ export const CustomerOrdersPortalModal: React.FC<CustomerOrdersPortalModalProps>
         setLoading(false);
       }
     },
-    [copy]
+    [copy, vipToken]
   );
 
   useEffect(() => {
@@ -223,18 +217,17 @@ export const CustomerOrdersPortalModal: React.FC<CustomerOrdersPortalModalProps>
     }
     setSubmittingClaim(true);
     try {
-      const res = await submitCustomerDeliveryClaim({
-        orderNumber: order.orderNumber,
-        contactPhone: phoneInput.trim() || order.contactPhone,
-        reason: claimReason,
-        note,
-      });
+      const updatedOrder = await TawridaStoreManager.submitCustomerClaim(
+        order,
+        claimReason,
+        note
+      );
       setResult((prev) =>
         prev
           ? {
               ...prev,
               orders: prev.orders.map((o) =>
-                o.orderNumber === res.order.orderNumber ? res.order : o
+                o.orderNumber === updatedOrder.orderNumber ? updatedOrder : o
               ),
             }
           : prev

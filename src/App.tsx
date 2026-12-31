@@ -21,13 +21,15 @@ import type {
 } from './types/tawrida';
 import { DEFAULT_STORE_CONFIG } from './data/tawridaDefaults';
 import {
-  checkMonthlyTabEligibility,
-  fetchKitchenList,
-  fetchLastOrderByPhone,
-  fetchOrderForInvoice,
-  getAdminSessionToken,
+  loginAdminWithFirebaseToken,
+  setAdminSessionToken,
   type CreditEligibilityResponse,
 } from './services/tawridaApi';
+import {
+  auth,
+  isVerifiedOwnerAdmin,
+  subscribeToAuth,
+} from './services/tawridaFirebase';
 import { TawridaStoreManager } from './services/tawridaStoreManager';
 import {
   calculateAuthoritativeOrder,
@@ -46,7 +48,12 @@ import {
   isShopperLang,
   type ShopperLang,
 } from './utils/shopperI18n';
-import { buildKitchenSheetEntries } from './utils/kitchenListLogic';
+import {
+  buildKitchenSheetEntries,
+  mergeCartIntoPinnedList,
+  updateSinglePinnedUsualQty,
+} from './utils/kitchenListLogic';
+import { hashPhoneForPantry } from './utils/firestoreSanitizers';
 import { CutoffBanner } from './components/tawrida/CutoffBanner';
 import { OfflineIndicator } from './components/tawrida/OfflineIndicator';
 import { TawridaHeader } from './components/tawrida/TawridaHeader';
@@ -79,6 +86,7 @@ const STORAGE_SHOPPER_LANG_KEY = 'tawrida_shopper_lang_v1';
 const STORAGE_VIP_KEY = 'tawrida_vip_token_v1';
 const STORAGE_PINNED_LIST_KEY = 'tawrida_kitchen_pinned_v1';
 const STORAGE_WEEKLY_TEMPLATES_KEY = 'tawrida_weekly_templates_v1';
+const STORAGE_PANTRY_HASH_KEY = 'tawrida_pantry_hash_v1';
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -87,6 +95,21 @@ function readJsonStorage<T>(key: string, fallback: T): T {
     return JSON.parse(raw) as T;
   } catch {
     return fallback;
+  }
+}
+
+function readInitialPantryHash(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = (params.get('pantry') || '').trim().toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(fromUrl)) {
+      localStorage.setItem(STORAGE_PANTRY_HASH_KEY, fromUrl);
+      return fromUrl;
+    }
+    const saved = (localStorage.getItem(STORAGE_PANTRY_HASH_KEY) || '').trim().toLowerCase();
+    return /^[0-9a-f]{64}$/.test(saved) ? saved : null;
+  } catch {
+    return null;
   }
 }
 
@@ -113,8 +136,9 @@ export default function App() {
         ? 'driver'
         : 'store'
   );
+  const [adminAuthReady, setAdminAuthReady] = useState(false);
   const [adminAuthenticated, setAdminAuthenticated] = useState(() =>
-    Boolean(getAdminSessionToken())
+    isVerifiedOwnerAdmin(auth.currentUser)
   );
 
   const [shopperLang, setShopperLang] = useState<ShopperLang>(() => {
@@ -144,6 +168,8 @@ export default function App() {
 
   const [config, setConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
   const [products, setProducts] = useState<WholesaleProduct[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState<boolean>(true);
+  const [pantryHash, setPantryHash] = useState<string | null>(() => readInitialPantryHash());
   const [vipToken, setVipToken] = useState<string | null>(() => readInitialVipToken());
   const [vipCredit, setVipCredit] = useState<CreditEligibilityResponse | null>(null);
 
@@ -207,26 +233,41 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePop);
   }, []);
 
-  // Validate VIP credit link token (Credited / آجل is strictly gated by a valid VIP link)
+  // Persist owner admin authentication seamlessly across browser refreshes via Firebase Auth
+  useEffect(() => {
+    const unsub = subscribeToAuth((user) => {
+      const verified = isVerifiedOwnerAdmin(user);
+      setAdminAuthenticated(verified);
+      setAdminAuthReady(true);
+      if (verified && user) {
+        user
+          .getIdToken()
+          .then((idToken) => loginAdminWithFirebaseToken(idToken))
+          .then((res) => {
+            if (res?.token) setAdminSessionToken(res.token);
+          })
+          .catch(() => {});
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Validate VIP credit link token directly from Firestore /vipLinks/{vipToken}
   const refreshVipCredit = useCallback(async (token: string | null) => {
     if (!token) {
       setVipCredit(null);
       return;
     }
     try {
-      const res = await checkMonthlyTabEligibility(token);
+      const res = await TawridaStoreManager.checkVipEligibility(token);
       if (res.approved) {
         setVipCredit(res);
         setProfile((prev) => {
           const next: RestaurantProfile = {
             ...prev,
             restaurantName: prev.restaurantName || res.restaurantName || '',
-            contactPhone: prev.contactPhone || res.contactPhone || '',
           };
-          if (
-            next.restaurantName !== prev.restaurantName ||
-            next.contactPhone !== prev.contactPhone
-          ) {
+          if (next.restaurantName !== prev.restaurantName) {
             try {
               localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(next));
             } catch {
@@ -253,35 +294,58 @@ export default function App() {
     void refreshVipCredit(vipToken);
   }, [vipToken, refreshVipCredit]);
 
-  // Subscribe to live Firestore + IndexedDB + Server storage
+  // Subscribe to live Firestore + IndexedDB offline cache
   useEffect(() => {
+    const loadSafetyTimer = window.setTimeout(() => {
+      setCatalogLoading(false);
+    }, 5000);
+
     const unsubscribe = TawridaStoreManager.subscribeStorefront({
       onConfig: (nextConfig) => setConfig(nextConfig),
-      onProducts: (nextProducts) => setProducts(nextProducts),
+      onProducts: (nextProducts) => {
+        setProducts(nextProducts);
+        setCatalogLoading(false);
+        window.clearTimeout(loadSafetyTimer);
+      },
     });
 
     const params = new URLSearchParams(window.location.search);
     const invoiceParam = params.get('invoice');
-    if (invoiceParam) {
-      fetchOrderForInvoice(invoiceParam)
-        .then((res) => {
-          if (res.order) setInvoiceOrder(res.order);
+    const trackingParam = params.get('t');
+    if (invoiceParam || trackingParam) {
+      TawridaStoreManager.fetchInvoiceOrder({
+        orderNumber: invoiceParam,
+        trackingToken: trackingParam,
+      })
+        .then((order) => {
+          if (order) setInvoiceOrder(order);
         })
         .catch(() => {});
     }
 
-    return () => unsubscribe();
+    return () => {
+      window.clearTimeout(loadSafetyTimer);
+      unsubscribe();
+    };
   }, []);
 
-  // Sync last order & kitchen frequency sheet automatically by VIP token or saved restaurant phone
+  // Sync assigned kitchen pantry from Firestore /kitchenPantry/{sha256(phone)} + local order history
   const refreshKitchenList = useCallback(
-    async (opts: { phone?: string; vip?: string | null }) => {
-      if (!opts.phone && !opts.vip) return null;
+    async (opts: { phone?: string; hash?: string | null; vip?: string | null }) => {
       try {
-        const res = await fetchKitchenList(opts);
-        if (res.found) {
-          setServerKitchenList(res);
-          return res;
+        if (opts.phone) {
+          const res = await TawridaStoreManager.lookupKitchenList(opts.phone);
+          if (res.found) {
+            setServerKitchenList(res);
+            return res;
+          }
+        }
+        if (opts.hash) {
+          const res = await TawridaStoreManager.lookupKitchenListByHash(opts.hash, opts.phone);
+          if (res.found) {
+            setServerKitchenList(res);
+            return res;
+          }
         }
       } catch {
         // ignore offline
@@ -292,24 +356,38 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!vipToken && !profile.contactPhone) return;
-    void refreshKitchenList({ phone: profile.contactPhone, vip: vipToken });
-  }, [vipToken, profile.contactPhone, refreshKitchenList]);
+    if (!profile.contactPhone && !pantryHash) return;
+    void refreshKitchenList({
+      phone: profile.contactPhone,
+      hash: pantryHash,
+      vip: vipToken,
+    });
+  }, [vipToken, profile.contactPhone, pantryHash, refreshKitchenList]);
 
   useEffect(() => {
     if (lastOrder || !profile.contactPhone) return;
-    fetchLastOrderByPhone(profile.contactPhone)
-      .then((res) => {
-        if (res.found && res.lastOrder) {
-          setLastOrder(res.lastOrder);
-          try {
-            localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(res.lastOrder));
-          } catch {
-            // ignore
-          }
-        }
-      })
-      .catch(() => {});
+    const localOrders = TawridaStoreManager.getBuyerOrdersLocally(profile.contactPhone);
+    if (localOrders.length > 0) {
+      const latest = localOrders[0];
+      const summary: RepeatableOrderSummary = {
+        orderNumber: latest.orderNumber,
+        createdAt: latest.createdAt,
+        grandTotal: latest.grandTotal,
+        restaurantName: latest.restaurantName,
+        items: latest.items.map((i) => ({
+          productId: i.productId,
+          quantity: i.quantity,
+          nameAr: i.nameAr,
+          nameEn: i.nameEn,
+        })),
+      };
+      setLastOrder(summary);
+      try {
+        localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(summary));
+      } catch {
+        // ignore
+      }
+    }
   }, [lastOrder, profile.contactPhone]);
 
   useEffect(() => {
@@ -482,6 +560,21 @@ export default function App() {
     setWeeklyTemplates((prev) => prev.filter((tpl) => tpl.id !== templateId));
   }, []);
 
+  const handleSaveUsualQty = useCallback(
+    (productId: string, usualQty: number) => {
+      const prod = productMap.get(productId);
+      setLocalPinned((prev) =>
+        updateSinglePinnedUsualQty(productId, usualQty, prev, prod?.moq || 1)
+      );
+    },
+    [productMap]
+  );
+
+  const handleSaveCartAsDailySheet = useCallback(() => {
+    if (cart.length === 0) return;
+    setLocalPinned((prev) => mergeCartIntoPinnedList(cart, prev, productMap));
+  }, [cart, productMap]);
+
   const handleApplyPastedWhatsAppList = useCallback(
     (entriesToAdd: CartEntry[], itemsToSave: PantryListItem[]) => {
       if (entriesToAdd.length > 0) {
@@ -551,10 +644,8 @@ export default function App() {
 
   const handleLookupKitchenAndOrderByPhone = useCallback(
     async (phone: string): Promise<{ foundList: boolean; foundOrder: boolean }> => {
-      const [listRes, orderRes] = await Promise.all([
-        fetchKitchenList({ phone }).catch(() => null),
-        fetchLastOrderByPhone(phone).catch(() => null),
-      ]);
+      const listRes = await TawridaStoreManager.lookupKitchenList(phone).catch(() => null);
+      const localOrders = TawridaStoreManager.getBuyerOrdersLocally(phone);
 
       let foundList = false;
       let foundOrder = false;
@@ -562,13 +653,38 @@ export default function App() {
       if (listRes?.found) {
         foundList = true;
         setServerKitchenList(listRes);
+        hashPhoneForPantry(phone)
+          .then((h) => {
+            if (h) {
+              setPantryHash(h);
+              try {
+                localStorage.setItem(STORAGE_PANTRY_HASH_KEY, h);
+              } catch {
+                // ignore
+              }
+            }
+          })
+          .catch(() => {});
       }
 
-      if (orderRes?.found && orderRes.lastOrder) {
+      if (localOrders.length > 0) {
         foundOrder = true;
-        setLastOrder(orderRes.lastOrder);
+        const latest = localOrders[0];
+        const summary: RepeatableOrderSummary = {
+          orderNumber: latest.orderNumber,
+          createdAt: latest.createdAt,
+          grandTotal: latest.grandTotal,
+          restaurantName: latest.restaurantName,
+          items: latest.items.map((i) => ({
+            productId: i.productId,
+            quantity: i.quantity,
+            nameAr: i.nameAr,
+            nameEn: i.nameEn,
+          })),
+        };
+        setLastOrder(summary);
         try {
-          localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(orderRes.lastOrder));
+          localStorage.setItem(STORAGE_LAST_ORDER_KEY, JSON.stringify(summary));
         } catch {
           // ignore
         }
@@ -582,7 +698,7 @@ export default function App() {
             restaurantName:
               prev.restaurantName ||
               listRes?.restaurantName ||
-              orderRes?.lastOrder?.restaurantName ||
+              localOrders[0]?.restaurantName ||
               '',
           };
           try {
@@ -634,8 +750,6 @@ export default function App() {
         // ignore
       }
 
-      // Mirror order immediately to Firestore for live /admin onSnapshot reception
-      void TawridaStoreManager.mirrorOrderToFirestore(order);
       void refreshKitchenList({ phone: order.contactPhone, vip: vipToken });
       if (vipToken) {
         void refreshVipCredit(vipToken);
@@ -692,6 +806,10 @@ export default function App() {
         {lang === 'ar' ? 'جاري تحميل لوحة الإدارة...' : 'Loading Owner Admin...'}
       </div>
     );
+
+    if (!adminAuthReady) {
+      return adminFallback;
+    }
 
     if (!adminAuthenticated) {
       return (
@@ -814,6 +932,7 @@ export default function App() {
             undefined
           }
           totalOrders={serverKitchenList?.totalOrders || 0}
+          pantryLinkActive={Boolean(pantryHash)}
           cartMap={cartMap}
           cartCount={cartTotals.count}
           cartSubtotal={cartTotals.subtotal}
@@ -823,6 +942,8 @@ export default function App() {
           currentCart={cart}
           onSaveTemplate={handleSaveWeeklyTemplate}
           onDeleteTemplate={handleDeleteWeeklyTemplate}
+          onSaveUsualQty={handleSaveUsualQty}
+          onSaveCartAsDailySheet={handleSaveCartAsDailySheet}
           onFillEntries={handleFillKitchenEntries}
           onAddProduct={handleAddProduct}
           onChangeQty={handleChangeQty}
@@ -845,6 +966,7 @@ export default function App() {
         {/* High-Performance Smart Wholesale Catalog (Sub-Aisles + Compact Quick Sheet) */}
         <WholesaleCatalog
           products={products}
+          isLoading={catalogLoading}
           config={config}
           cartMap={cartMap}
           pinnedProductIds={pinnedProductIds}
@@ -998,6 +1120,7 @@ export default function App() {
         lang={lang}
         shopperLang={shopperLang}
         savedPhone={profile.contactPhone}
+        vipToken={vipToken}
         onOpenInvoice={(order) => setInvoiceOrder(order)}
         onReorderOrder={handleReorderFromPortal}
       />

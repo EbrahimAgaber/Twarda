@@ -26,11 +26,6 @@ import type {
   WholesaleProduct,
 } from '../../../types/tawrida';
 import { DEFAULT_STORE_CONFIG } from '../../../data/tawridaDefaults';
-import {
-  fetchAdminState,
-  manageAdminDriverAccess,
-  setAdminSessionToken,
-} from '../../../services/tawridaApi';
 import { signOutAdmin } from '../../../services/tawridaFirebase';
 import { TawridaStoreManager } from '../../../services/tawridaStoreManager';
 import { playOrderNotificationSound } from '../../../services/notificationService';
@@ -128,26 +123,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  useEffect(() => {
-    fetchAdminState()
-      .then((state) => {
-        if (state.driverAccessStatus) {
-          setDriverAccessStatus(state.driverAccessStatus);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
   const handleManageDriverAccess = async (payload: {
     action: 'setup' | 'rotate' | 'disable';
     pin?: string;
   }): Promise<DriverAccessStatus> => {
-    const res = await manageAdminDriverAccess(payload);
-    setDriverAccessStatus(res.driverAccessStatus);
-    return res.driverAccessStatus;
+    const status = await TawridaStoreManager.manageDriverAccess(payload, {
+      config,
+      orders,
+    });
+    setDriverAccessStatus(status);
+    return status;
   };
 
-  // Real-time Firestore + Server subscription (identical ergonomics to Quick E-Commerce)
+  // Real-time Firestore-First subscription (config, products, orders, credit, kitchen lists, driver run)
   useEffect(() => {
     setLoading(true);
     let latestProducts: WholesaleProduct[] = [];
@@ -182,6 +170,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       onKitchenLists: (nextLists) => {
         setKitchenLists(nextLists);
       },
+      onDriverAccessStatus: (nextStatus) => {
+        setDriverAccessStatus(nextStatus);
+      },
       onNewOrderArrived: (newOrder) => {
         playOrderNotificationSound();
         setLiveOrderAlert(newOrder);
@@ -210,7 +201,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   ) => {
     setErrorMsg('');
     try {
-      const nextOrders = await TawridaStoreManager.updateOrder(orderId, patch, orders);
+      const nextOrders = await TawridaStoreManager.updateOrder(orderId, patch, orders, {
+        creditAccounts,
+      });
       setOrders(nextOrders);
     } catch (err) {
       reportMutationError(err, 'تعذر تحديث حالة الطلب.', 'Failed to update order status.');
@@ -228,7 +221,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const result = await TawridaStoreManager.adjustOrderItems(
         orderId,
         payload,
-        orders
+        orders,
+        products,
+        creditAccounts,
+        config
       );
       setOrders(result.orders);
       setProducts(result.products);
@@ -348,7 +344,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }) => {
     setErrorMsg('');
     try {
-      const nextLists = await TawridaStoreManager.saveKitchenList(payload);
+      const nextLists = await TawridaStoreManager.saveKitchenList(payload, kitchenLists);
       setKitchenLists(nextLists);
     } catch (err) {
       reportMutationError(err, 'تعذر حفظ قائمة المطعم السريعة.', 'Failed to save kitchen list.');
@@ -369,7 +365,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleLogout = async () => {
-    setAdminSessionToken(null);
     await signOutAdmin();
     onSignedOut();
   };
@@ -669,6 +664,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <AdminRestaurantListModal
           target={kitchenListTarget}
           products={products}
+          config={config}
           lang={lang}
           onClose={() => setKitchenListTarget(null)}
           onSave={handleSaveKitchenList}

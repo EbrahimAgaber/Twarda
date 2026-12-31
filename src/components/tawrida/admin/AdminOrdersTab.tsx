@@ -90,6 +90,7 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
   const [statusFilter, setStatusFilter] = useState<OrdersFilterValue>('all');
   const [query, setQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [pendingCancelId, setPendingCancelId] = useState<string | null>(null);
   const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
   const [resolveNotes, setResolveNotes] = useState<Record<string, string>>({});
   const [remindersOpen, setRemindersOpen] = useState(false);
@@ -716,6 +717,41 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
                 </div>
               )}
 
+              {/* Inline Order Cancellation Confirmation (iframe/PWA-safe, no window.confirm) */}
+              {pendingCancelId === order.id && order.status !== 'cancelled' && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-rose-50 border border-rose-300 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                  data-testid={`confirm-cancel-bar-${order.orderNumber}`}
+                >
+                  <span className="font-extrabold text-rose-900">
+                    {lang === 'ar'
+                      ? `تأكيد إلغاء الطلب #${order.orderNumber}؟ سيتم إرجاع المخزون وتسوية الآجل تلقائياً.`
+                      : `Confirm cancelling order #${order.orderNumber}? Stock and monthly-tab balance will be refunded automatically.`}
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyId === order.id}
+                      onClick={() => {
+                        setPendingCancelId(null);
+                        void handlePatch(order.id, { status: 'cancelled' });
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-extrabold cursor-pointer min-h-[34px]"
+                    >
+                      {lang === 'ar' ? 'نعم، إلغاء الطلب' : 'Yes, Cancel Order'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingCancelId(null)}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold cursor-pointer min-h-[34px]"
+                    >
+                      {lang === 'ar' ? 'تراجع' : 'Keep Order'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Action Controls */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -724,16 +760,12 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
                     disabled={busyId === order.id}
                     onChange={(e) => {
                       const nextStatus = e.target.value as OrderStatus;
-                      if (
-                        nextStatus === 'cancelled' &&
-                        order.status !== 'cancelled' &&
-                        !window.confirm(
-                          lang === 'ar'
-                            ? `هل أنت متأكد من إلغاء الطلب #${order.orderNumber}؟ سيتم إرجاع المخزون وتسوية الآجل تلقائياً.`
-                            : `Cancel order #${order.orderNumber}? Stock and monthly-tab balance will be refunded automatically.`
-                        )
-                      ) {
+                      if (nextStatus === 'cancelled' && order.status !== 'cancelled') {
+                        setPendingCancelId(order.id);
                         return;
+                      }
+                      if (pendingCancelId === order.id) {
+                        setPendingCancelId(null);
                       }
                       handlePatch(order.id, { status: nextStatus });
                     }}

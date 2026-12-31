@@ -113,6 +113,7 @@ function getAisleIcon(aisleId: ProduceAisleId): React.ComponentType<{ className?
 
 interface WholesaleCatalogProps {
   products: WholesaleProduct[];
+  isLoading?: boolean;
   config?: StoreConfig;
   cartMap: Record<string, number>;
   pinnedProductIds?: Set<string>;
@@ -126,6 +127,7 @@ interface WholesaleCatalogProps {
 
 export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
   products,
+  isLoading = false,
   config,
   cartMap,
   pinnedProductIds,
@@ -660,7 +662,11 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
       {/* Results Count Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs sm:text-sm text-slate-600">
         <p className="font-semibold tabular-nums" data-testid="catalog-count-label">
-          {categoryCounts.all === 0
+          {isLoading && categoryCounts.all === 0
+            ? lang === 'ar'
+              ? 'جاري تحميل قائمة الأصناف والأسعار...'
+              : 'Loading wholesale catalog...'
+            : categoryCounts.all === 0
             ? copy.catalogEmptyCount
             : showGroupedByProduceAisle
               ? copy.stationsAndItems(produceAisleGroups.length, filteredProducts.length)
@@ -714,7 +720,27 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
       )}
 
       {/* Product Display */}
-      {categoryCounts.all === 0 ? (
+      {isLoading && categoryCounts.all === 0 ? (
+        <div
+          className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4"
+          data-testid="storefront-catalog-loading"
+          aria-busy="true"
+        >
+          {Array.from({ length: 8 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="bg-white border border-slate-200 rounded-xl overflow-hidden animate-pulse"
+            >
+              <div className="aspect-[4/3] bg-slate-200/80" />
+              <div className="p-3 space-y-2.5">
+                <div className="h-4 bg-slate-200 rounded-md w-3/4" />
+                <div className="h-3 bg-slate-100 rounded-md w-1/2" />
+                <div className="h-9 bg-slate-200/80 rounded-xl w-full mt-2" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : categoryCounts.all === 0 ? (
         <div
           className="bg-white border border-slate-200 rounded-2xl p-8 sm:p-12 text-center space-y-4"
           data-testid="storefront-catalog-empty"

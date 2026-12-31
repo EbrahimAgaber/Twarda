@@ -52,16 +52,23 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
+              urlPattern: /^https:\/\/(firestore|identitytoolkit|securetoken)\.googleapis\.com\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
               urlPattern: /\/api\/tawrida\/.*/i,
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /\/(images\/catalog|api\/media)\/.*/i,
+              urlPattern: /\/images\/catalog\/.*/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'tawrida-catalog-images',

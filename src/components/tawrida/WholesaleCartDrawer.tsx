@@ -4,6 +4,10 @@ import type { CartEntry, Lang, StoreConfig, WholesaleProduct } from '../../types
 import { calculateAuthoritativeOrder, formatSAR, getEffectivePrice } from '../../utils/tawridaLogic';
 import { getShopperCopy, getShopperLangMeta, type ShopperLang } from '../../utils/shopperI18n';
 import { getLocalizedProductName, getLocalizedUnitLabel } from '../../utils/productI18n';
+import {
+  resolveCategoryFallbackImage,
+  resolveSafeProductImageUrl,
+} from '../../utils/firestoreSanitizers';
 
 interface WholesaleCartDrawerProps {
   open: boolean;
@@ -155,11 +159,18 @@ export const WholesaleCartDrawer: React.FC<WholesaleCartDrawerProps> = ({
                   className="p-3 rounded-xl border border-slate-200 bg-white flex gap-3 items-start"
                 >
                   <img
-                    src={product.imageUrl}
+                    src={resolveSafeProductImageUrl(product.imageUrl, product.category)}
                     alt={title}
                     className="w-16 h-16 rounded-lg object-cover bg-slate-100 shrink-0"
                     loading="lazy"
                     decoding="async"
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      if (!img.dataset.fallbackApplied) {
+                        img.dataset.fallbackApplied = '1';
+                        img.src = resolveCategoryFallbackImage(product.category);
+                      }
+                    }}
                   />
                   <div className="flex-1 min-w-0 space-y-1.5">
                     <div className="flex items-start justify-between gap-2">

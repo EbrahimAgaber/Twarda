@@ -11,6 +11,10 @@ import {
   getLocalizedProductName,
   getLocalizedUnitLabel,
 } from '../../utils/productI18n';
+import {
+  resolveCategoryFallbackImage,
+  resolveSafeProductImageUrl,
+} from '../../utils/firestoreSanitizers';
 
 interface DailyDealsStripProps {
   products: WholesaleProduct[];
@@ -86,7 +90,7 @@ export const DailyDealsStrip: React.FC<DailyDealsStripProps> = ({
                   aria-label={`${copy.addBtn} ${title}`}
                 >
                   <img
-                    src={product.imageUrl || '/images/catalog/fresh-vegetables.jpg'}
+                    src={resolveSafeProductImageUrl(product.imageUrl, product.category)}
                     alt={title}
                     loading="lazy"
                     decoding="async"
@@ -96,7 +100,7 @@ export const DailyDealsStrip: React.FC<DailyDealsStripProps> = ({
                       const img = e.currentTarget;
                       if (!img.dataset.fallbackApplied) {
                         img.dataset.fallbackApplied = '1';
-                        img.src = '/images/catalog/fresh-vegetables.jpg';
+                        img.src = resolveCategoryFallbackImage(product.category);
                       }
                     }}
                     className="w-full h-full object-cover"

@@ -124,6 +124,7 @@ export interface DeliveryClaim {
 export interface B2BOrder {
   id: string;
   orderNumber: string;
+  trackingToken?: string;
   restaurantName: string;
   contactPhone: string;
   deliveryAddress: string;
@@ -154,11 +155,118 @@ export interface B2BOrder {
   updatedAt: string;
 }
 
+/**
+ * Public, PII-free order tracking & invoice projection stored at /orderStatus/{trackingToken}.
+ * Deliberately excludes contactPhone, deliveryAddress, gpsUrl, bankSenderName, and creditAccountId.
+ */
+export interface PublicOrderStatusDoc {
+  trackingToken: string;
+  orderId: string;
+  orderNumber: string;
+  restaurantName: string;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  status: OrderStatus;
+  items: B2BOrderItem[];
+  itemsSummary: string;
+  subtotal: number;
+  discountPercent?: number;
+  discountAmount?: number;
+  deliveryFee: number;
+  vatAmount: number;
+  grandTotal: number;
+  cutoffBatchDate: string;
+  adjustmentNote?: string;
+  adjustedAt?: string;
+  deliveryProofUrl?: string;
+  deliveredAt?: string;
+  deliveryClaim?: DeliveryClaim;
+  bankReceiptUrl?: string;
+  bankReceiptUploadedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Public, PII-free VIP credit summary stored at /vipLinks/{vipToken}.
+ * Deliberately excludes contactPhone, normalizedPhone, notes, and ledger.
+ */
+export interface PublicVipLinkDoc {
+  vipToken: string;
+  accountId: string;
+  restaurantName: string;
+  creditLimit: number;
+  currentBalance: number;
+  remainingCredit: number;
+  discountPercent: number;
+  active: boolean;
+  updatedAt: string;
+}
+
+/**
+ * Public, PII-free assigned kitchen pantry list stored at /kitchenPantry/{sha256(normalizedPhone)}.
+ */
+export interface PublicKitchenPantryDoc {
+  items: PantryListItem[];
+  updatedAt: string;
+}
+
 export interface DriverAccessStatus {
   enabled: boolean;
   hasPin: boolean;
   sharePath?: string;
   updatedAt?: string;
+}
+
+/**
+ * Admin-only driver access metadata stored at /driverAccess/config.
+ * Never stores plaintext PIN — only the active shareToken and derived SHA-256 runKey.
+ */
+export interface DriverAccessConfigDoc {
+  enabled: boolean;
+  hasPin: boolean;
+  shareToken?: string;
+  runKey?: string;
+  updatedAt: string;
+}
+
+/**
+ * Capability-keyed driver dispatch metadata stored at /driverRuns/{runKey}
+ * where runKey = SHA-256("tawrida_driver_v1:" + shareToken + ":" + pin).
+ */
+export interface DriverRunMetaDoc {
+  runKey: string;
+  enabled: boolean;
+  storeNameAr: string;
+  storeNameEn: string;
+  cityAr: string;
+  cityEn: string;
+  updatedAt: string;
+}
+
+/**
+ * Scoped delivery stop projection stored at /driverRuns/{runKey}/stops/{orderId}.
+ * Deliberately excludes costPrice, creditAccountId, bankSenderName, and bankReceiptUrl.
+ */
+export interface DriverStopDoc {
+  id: string;
+  orderNumber: string;
+  restaurantName: string;
+  contactPhone: string;
+  deliveryAddress: string;
+  gpsUrl?: string;
+  deliveryNote?: string;
+  adjustmentNote?: string;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  status: OrderStatus;
+  items: B2BOrderItem[];
+  grandTotal: number;
+  cutoffBatchDate: string;
+  deliveryProofUrl?: string;
+  deliveredAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface RestaurantProfile {

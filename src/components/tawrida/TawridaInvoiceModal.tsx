@@ -11,6 +11,7 @@ import {
   createWhatsAppConfirmUrl,
   resolvePublicBaseUrl,
 } from '../../utils/tawridaLogic';
+import { buildInvoiceShareUrl } from '../../utils/firestoreSanitizers';
 import { TawridaLogo } from './TawridaLogo';
 
 interface TawridaInvoiceModalProps {
@@ -57,7 +58,7 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
           orderId: order.orderNumber,
           grandTotal: savedGrandTotal,
           currency: 'SAR',
-          trackingUrl: `${baseUrl}/?invoice=${encodeURIComponent(order.orderNumber)}`,
+          trackingUrl: buildInvoiceShareUrl(baseUrl, order),
         });
 
     QRCode.toDataURL(payload, {
@@ -90,7 +91,7 @@ export const TawridaInvoiceModal: React.FC<TawridaInvoiceModalProps> = ({
     (savedVatAmount > 0 || config.zatcaComplianceType === 'phase_1') &&
     Boolean(config.vatNumber?.trim());
   const vatPct = Math.round((config.vatRate || 0.15) * 100);
-  const invoiceShareUrl = `${resolvePublicBaseUrl(config)}/?invoice=${encodeURIComponent(order.orderNumber)}`;
+  const invoiceShareUrl = buildInvoiceShareUrl(resolvePublicBaseUrl(config), order);
   const whatsAppInvoiceHref = createWhatsAppConfirmUrl(
     order.contactPhone,
     buildInvoiceWhatsAppMessage(order, config, invoiceShareUrl, lang)

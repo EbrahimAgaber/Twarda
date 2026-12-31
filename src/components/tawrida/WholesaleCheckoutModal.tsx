@@ -28,12 +28,8 @@ import type {
   StoreConfig,
   WholesaleProduct,
 } from '../../types/tawrida';
-import {
-  checkMonthlyTabEligibility,
-  submitB2BOrder,
-  uploadCustomerBankReceipt,
-  type CreditEligibilityResponse,
-} from '../../services/tawridaApi';
+import type { CreditEligibilityResponse } from '../../services/tawridaApi';
+import { TawridaStoreManager } from '../../services/tawridaStoreManager';
 import { compressImageToUploadDataUrl } from '../../utils/imageUploader';
 import {
   calculateAuthoritativeOrder,
@@ -134,7 +130,7 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
       return;
     }
     let cancelled = false;
-    checkMonthlyTabEligibility(vipToken)
+    TawridaStoreManager.checkVipEligibility(vipToken)
       .then((res) => {
         if (!cancelled) setCreditInfo(res.approved ? res : null);
       })
@@ -205,7 +201,7 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
     e.preventDefault();
     setErrorMsg('');
 
-    if (!restaurantName.trim()) {
+    if (restaurantName.trim().length < 2) {
       setEditingProfile(true);
       setErrorMsg(copy.errRestaurantName);
       return;
@@ -215,7 +211,7 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
       setErrorMsg(copy.errValidPhone);
       return;
     }
-    if (!deliveryAddress.trim()) {
+    if (deliveryAddress.trim().length < 3) {
       setEditingProfile(true);
       setErrorMsg(copy.errAddress);
       return;
@@ -236,26 +232,18 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
 
     setSubmitting(true);
     try {
-      const response = await submitB2BOrder({
+      const createdOrder = await TawridaStoreManager.submitCustomerOrder({
         ...profile,
         paymentMethod,
         vipToken: hasVipCredit ? vipToken || undefined : undefined,
-        bankSenderName: paymentMethod === 'bank_transfer' ? bankSenderName.trim() || undefined : undefined,
+        bankSenderName:
+          paymentMethod === 'bank_transfer' ? bankSenderName.trim() || undefined : undefined,
+        bankReceiptUrl:
+          paymentMethod === 'bank_transfer' && receiptDataUrl ? receiptDataUrl : undefined,
         items: cart,
+        catalog: products,
+        config,
       });
-      let createdOrder = response.order;
-      if (paymentMethod === 'bank_transfer' && receiptDataUrl) {
-        try {
-          const recRes = await uploadCustomerBankReceipt({
-            orderNumber: createdOrder.orderNumber,
-            contactPhone: profile.contactPhone,
-            imageDataUrl: receiptDataUrl,
-          });
-          createdOrder = recRes.order;
-        } catch {
-          // Order already created; buyer can re-upload inside OrderConfirmationModal
-        }
-      }
       setReceiptDataUrl(null);
       onOrderCreated(createdOrder);
     } catch (err) {
@@ -587,9 +575,9 @@ export const WholesaleCheckoutModal: React.FC<WholesaleCheckoutModalProps> = ({
                           if (!file) return;
                           setCompressingReceipt(true);
                           compressImageToUploadDataUrl(file, {
-                            maxWidth: 960,
-                            maxHeight: 960,
-                            quality: 0.78,
+                            maxWidth: 720,
+                            maxHeight: 720,
+                            quality: 0.68,
                           })
                             .then((url) => setReceiptDataUrl(url))
                             .catch(() => setErrorMsg(copy.receiptReadFailed))

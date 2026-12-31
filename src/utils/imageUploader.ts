@@ -1,8 +1,9 @@
 /**
- * Client-side Image Compression & Server Upload Utility
- * Resizes and compresses device/camera photos and brand logos to lightweight WebP/PNG data URLs
- * and uploads them to `/api/upload/image` so they are saved in `/public/uploads/` as clean static URLs
- * (`/uploads/<hash>.<ext>`), avoiding browser localStorage 5MB quota limits.
+ * Client-side Image Compression Utility (Firestore-Safe, Zero Ephemeral Disk Dependency)
+ *
+ * Compresses device/camera photos into lightweight WebP/JPEG data URLs strictly bounded
+ * beneath Firestore's document field size caps so product photos, delivery proofs, and
+ * bank transfer receipts persist permanently across browser refreshes and container restarts.
  */
 
 export async function compressImageFile(
@@ -17,7 +18,7 @@ export async function compressImageFile(
 
   let targetMaxWidth = Math.max(32, maxWidth);
   let targetMaxHeight = targetMaxWidth;
-  let targetQuality = 0.85;
+  let targetQuality = 0.8;
 
   if (typeof maxHeightOrQuality === 'number' && maxHeightOrQuality > 0 && maxHeightOrQuality <= 1.0) {
     targetQuality = maxHeightOrQuality;
@@ -73,16 +74,11 @@ export async function compressImageFile(
           ctx.drawImage(img, 0, 0, width, height);
 
           let dataUrl = '';
-          if (isPng) {
-            dataUrl = canvas.toDataURL('image/webp', targetQuality);
-            if (!dataUrl.startsWith('data:image/webp')) {
-              dataUrl = canvas.toDataURL('image/png');
-            }
-          } else {
-            dataUrl = canvas.toDataURL('image/webp', targetQuality);
-            if (!dataUrl.startsWith('data:image/webp')) {
-              dataUrl = canvas.toDataURL('image/jpeg', targetQuality);
-            }
+          dataUrl = canvas.toDataURL('image/webp', targetQuality);
+          if (!dataUrl.startsWith('data:image/webp')) {
+            dataUrl = isPng
+              ? canvas.toDataURL('image/png')
+              : canvas.toDataURL('image/jpeg', targetQuality);
           }
 
           resolve(dataUrl);
@@ -97,68 +93,61 @@ export async function compressImageFile(
 }
 
 /**
- * Compresses an image file and uploads it to `/api/upload/image` on the local server.
- * Returns the clean static file URL (e.g. `/uploads/prod_a1b2c3d4.webp`).
- * Falls back gracefully to the compressed data URL if the server endpoint is unreachable.
+ * Iteratively compresses an image until its data URL length fits safely under `maxChars`
+ * for permanent storage inside Firestore documents.
+ */
+async function compressWithinBudget(
+  file: File,
+  initialWidth: number,
+  initialHeight: number,
+  initialQuality: number,
+  maxChars: number
+): Promise<string> {
+  const attempts: Array<{ w: number; h: number; q: number }> = [
+    { w: initialWidth, h: initialHeight, q: initialQuality },
+    { w: Math.min(initialWidth, 560), h: Math.min(initialHeight, 560), q: Math.min(initialQuality, 0.65) },
+    { w: Math.min(initialWidth, 420), h: Math.min(initialHeight, 420), q: 0.55 },
+    { w: Math.min(initialWidth, 320), h: Math.min(initialHeight, 320), q: 0.45 },
+  ];
+
+  let lastUrl = '';
+  for (const step of attempts) {
+    lastUrl = await compressImageFile(file, step.w, step.h, step.q);
+    if (lastUrl.length <= maxChars) {
+      return lastUrl;
+    }
+  }
+
+  throw new Error('حجم الصورة كبير جداً حتى بعد الضغط. يرجى اختيار صورة أصغر أو لصق رابط صورة مباشر.');
+}
+
+/**
+ * Compresses product photos and delivery proofs directly into durable Firestore-safe
+ * WebP data URLs (never relying on ephemeral container `/public/uploads/` files).
  */
 export async function uploadImageToServer(
   file: File,
   options?: { maxWidth?: number; maxHeight?: number; quality?: number; prefix?: string }
 ): Promise<string> {
-  const maxWidth = options?.maxWidth ?? 800;
-  const maxHeight = options?.maxHeight ?? 800;
-  const quality = options?.quality ?? 0.85;
-  const prefix = options?.prefix ?? 'prod';
+  const isDeliveryProof = options?.prefix === 'proof';
+  const maxWidth = options?.maxWidth ?? (isDeliveryProof ? 640 : 480);
+  const maxHeight = options?.maxHeight ?? (isDeliveryProof ? 640 : 480);
+  const quality = options?.quality ?? (isDeliveryProof ? 0.68 : 0.72);
+  const maxChars = isDeliveryProof ? 155_000 : 100_000;
 
-  const compressedDataUrl = await compressImageFile(file, maxWidth, maxHeight, quality);
-
-  if (typeof fetch === 'function') {
-    try {
-      const { getAdminSessionToken } = await import('../services/tawridaApi');
-      const token = getAdminSessionToken();
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      };
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
-      const response = await fetch('/api/upload/image', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          image: compressedDataUrl,
-          prefix,
-        }),
-      });
-
-      const contentType = response.headers.get('content-type') || '';
-      if (response.ok && contentType.includes('application/json')) {
-        const result = await response.json();
-        if (result?.success && typeof result.url === 'string' && result.url.trim()) {
-          return result.url.trim();
-        }
-      }
-    } catch {
-      // Fall back to compressedDataUrl if offline or running in unit tests without server
-    }
-  }
-
-  return compressedDataUrl;
+  return compressWithinBudget(file, maxWidth, maxHeight, quality, maxChars);
 }
 
 /**
- * Compresses an image file directly to a lightweight JPEG/WebP data URL without
- * calling the admin-only `/api/upload/image` endpoint. Used by customer bank receipt
- * uploads and the standalone PIN-protected driver portal.
+ * Compresses a customer bank transfer receipt or driver delivery proof into a lightweight
+ * Firestore-safe WebP/JPEG data URL strictly capped under 155,000 characters.
  */
 export async function compressImageToUploadDataUrl(
   file: File,
   options?: { maxWidth?: number; maxHeight?: number; quality?: number }
 ): Promise<string> {
-  const maxWidth = options?.maxWidth ?? 960;
-  const maxHeight = options?.maxHeight ?? 960;
-  const quality = options?.quality ?? 0.78;
-  return compressImageFile(file, maxWidth, maxHeight, quality);
+  const maxWidth = Math.min(options?.maxWidth ?? 720, 720);
+  const maxHeight = Math.min(options?.maxHeight ?? 720, 720);
+  const quality = Math.min(options?.quality ?? 0.68, 0.75);
+  return compressWithinBudget(file, maxWidth, maxHeight, quality, 155_000);
 }
-

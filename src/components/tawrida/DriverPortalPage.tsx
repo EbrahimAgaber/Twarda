@@ -19,16 +19,8 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import type { B2BOrder, Lang, StoreConfig } from '../../types/tawrida';
-import {
-  fetchDriverOrders,
-  getDriverSessionToken,
-  setDriverSessionToken,
-  unlockDriverPortal,
-  updateDriverOrder,
-  uploadDriverProofImage,
-  type DriverPortalConfig,
-} from '../../services/tawridaApi';
+import type { B2BOrder, DriverRunMetaDoc, Lang, StoreConfig } from '../../types/tawrida';
+import { TawridaStoreManager } from '../../services/tawridaStoreManager';
 import {
   buildDriverArrivingWhatsAppUrl,
   buildDriverDeliverySummary,
@@ -39,6 +31,41 @@ import {
   normalizeArabicDigits,
 } from '../../utils/tawridaLogic';
 import { compressImageToUploadDataUrl } from '../../utils/imageUploader';
+
+const DRIVER_SESSION_STORAGE_KEY = 'tawrida_driver_run_session_v2';
+
+interface StoredDriverSession {
+  runKey: string;
+  shareToken: string;
+  meta: DriverRunMetaDoc;
+}
+
+function readDriverSession(currentUrlToken: string): StoredDriverSession | null {
+  try {
+    const raw = sessionStorage.getItem(DRIVER_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredDriverSession;
+    if (!parsed?.runKey || !/^[0-9a-f]{64}$/.test(parsed.runKey)) return null;
+    if (currentUrlToken && parsed.shareToken && parsed.shareToken !== currentUrlToken) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveDriverSession(session: StoredDriverSession | null): void {
+  try {
+    if (!session) {
+      sessionStorage.removeItem(DRIVER_SESSION_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(DRIVER_SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // ignore private mode
+  }
+}
 
 interface DriverPortalPageProps {
   lang: Lang;
@@ -55,12 +82,15 @@ export const DriverPortalPage: React.FC<DriverPortalPageProps> = ({ lang, onTogg
     }
   });
 
+  const initialSession = useMemo(() => readDriverSession(urlToken), [urlToken]);
+
   const [pin, setPin] = useState('');
   const [unlocking, setUnlocking] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
-  const [authenticated, setAuthenticated] = useState<boolean>(() => Boolean(getDriverSessionToken()));
-
-  const [portalConfig, setPortalConfig] = useState<DriverPortalConfig | null>(null);
+  const [runKey, setRunKey] = useState<string | null>(() => initialSession?.runKey || null);
+  const [portalConfig, setPortalConfig] = useState<DriverRunMetaDoc | null>(
+    () => initialSession?.meta || null
+  );
   const [orders, setOrders] = useState<B2BOrder[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,31 +99,45 @@ export const DriverPortalPage: React.FC<DriverPortalPageProps> = ({ lang, onTogg
   const [uploadingProofOrderId, setUploadingProofOrderId] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
+  const [refreshTick, setRefreshTick] = useState(0);
 
-  const loadOrders = useCallback(async () => {
-    setLoading(true);
+  const authenticated = Boolean(runKey);
+
+  const handleSignOut = useCallback(() => {
+    saveDriverSession(null);
+    setRunKey(null);
+    setOrders([]);
+    setPortalConfig(null);
+    setPin('');
+    setUnlockError(null);
     setError(null);
-    try {
-      const res = await fetchDriverOrders();
-      setPortalConfig(res.config);
-      setOrders(Array.isArray(res.orders) ? res.orders : []);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : isAr ? 'تعذر تحميل التوصيلات.' : 'Failed to load run sheet.';
-      setError(msg);
-      if (msg.includes('انتهت') || msg.includes('401') || msg.includes('PIN')) {
-        setDriverSessionToken(null);
-        setAuthenticated(false);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [isAr]);
+  }, []);
 
   useEffect(() => {
-    if (authenticated) {
-      void loadOrders();
-    }
-  }, [authenticated, loadOrders]);
+    if (!runKey) return;
+    setLoading(true);
+    setError(null);
+    const unsub = TawridaStoreManager.subscribeDriverPortalStops(
+      runKey,
+      (nextOrders) => {
+        setOrders(nextOrders);
+        setLoading(false);
+      },
+      (msg) => {
+        setError(msg);
+        setLoading(false);
+        if (msg.includes('انتهت') || msg.includes('تعطيل')) {
+          handleSignOut();
+          setUnlockError(msg);
+        }
+      }
+    );
+    return () => unsub();
+  }, [runKey, refreshTick, handleSignOut]);
+
+  const loadOrders = useCallback(async () => {
+    setRefreshTick((t) => t + 1);
+  }, []);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -115,10 +159,10 @@ export const DriverPortalPage: React.FC<DriverPortalPageProps> = ({ lang, onTogg
     }
     setUnlocking(true);
     try {
-      const res = await unlockDriverPortal({ token: urlToken, pin: normalizedPin });
-      setDriverSessionToken(res.token);
-      setPortalConfig(res.config);
-      setAuthenticated(true);
+      const res = await TawridaStoreManager.unlockDriverPortal(urlToken, normalizedPin);
+      saveDriverSession({ runKey: res.runKey, shareToken: urlToken, meta: res.meta });
+      setPortalConfig(res.meta);
+      setRunKey(res.runKey);
       setPin('');
     } catch (err) {
       setUnlockError(
@@ -131,15 +175,6 @@ export const DriverPortalPage: React.FC<DriverPortalPageProps> = ({ lang, onTogg
     } finally {
       setUnlocking(false);
     }
-  };
-
-  const handleSignOut = () => {
-    setDriverSessionToken(null);
-    setAuthenticated(false);
-    setOrders([]);
-    setPortalConfig(null);
-    setPin('');
-    setUnlockError(null);
   };
 
   const batchDates = useMemo(() => {
@@ -163,15 +198,15 @@ export const DriverPortalPage: React.FC<DriverPortalPageProps> = ({ lang, onTogg
       deliveryProofUrl?: string | null;
     }
   ) => {
+    if (!runKey) return;
     setBusyOrderId(orderId);
     setError(null);
     try {
-      const res = await updateDriverOrder(orderId, patch);
-      setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
+      await TawridaStoreManager.updateDriverStop(runKey, orderId, patch);
     } catch (err) {
       const msg = err instanceof Error ? err.message : isAr ? 'تعذر تحديث الطلب.' : 'Could not update stop.';
       setError(msg);
-      if (msg.includes('انتهت') || msg.includes('401')) {
+      if (msg.includes('انتهت') || msg.includes('تعطيل')) {
         handleSignOut();
       }
     } finally {
@@ -180,18 +215,23 @@ export const DriverPortalPage: React.FC<DriverPortalPageProps> = ({ lang, onTogg
   };
 
   const handleProofFileChange = async (orderId: string, file?: File | null) => {
-    if (!file) return;
+    if (!file || !runKey) return;
     setUploadingProofOrderId(orderId);
     setError(null);
     try {
       const dataUrl = await compressImageToUploadDataUrl(file, {
-        maxWidth: 960,
-        maxHeight: 960,
-        quality: 0.78,
+        maxWidth: 800,
+        maxHeight: 800,
+        quality: 0.72,
       });
-      const uploaded = await uploadDriverProofImage(dataUrl);
-      const res = await updateDriverOrder(orderId, { deliveryProofUrl: uploaded.url });
-      setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
+      if (dataUrl.length > 175_000) {
+        throw new Error(
+          isAr
+            ? 'حجم الصورة كبير جداً. يرجى التقاط صورة أوضح وأصغر حجماً.'
+            : 'Photo is too large. Please try a smaller image.'
+        );
+      }
+      await TawridaStoreManager.updateDriverStop(runKey, orderId, { deliveryProofUrl: dataUrl });
     } catch (err) {
       setError(
         err instanceof Error

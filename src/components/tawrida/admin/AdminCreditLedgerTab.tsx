@@ -70,6 +70,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string>('');
 
   const storeOrigin = useMemo(() => resolvePublicBaseUrl(config), [config]);
 
@@ -114,7 +115,23 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
 
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!restaurantName.trim() || !contactPhone.trim()) return;
+    setFormError('');
+    if (restaurantName.trim().length < 2) {
+      setFormError(
+        lang === 'ar'
+          ? 'يرجى إدخال اسم مطعم صحيح (حرفان على الأقل).'
+          : 'Please enter a valid restaurant name (at least 2 characters).'
+      );
+      return;
+    }
+    if (normalizePhoneKey(contactPhone).length < 8) {
+      setFormError(
+        lang === 'ar'
+          ? 'يرجى إدخال رقم جوال صحيح (8 أرقام على الأقل).'
+          : 'Please enter a valid phone number (at least 8 digits).'
+      );
+      return;
+    }
     setBusyId('new');
     try {
       await onUpsertAccount({
@@ -130,6 +147,7 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
       setCreditLimit('1000');
       setDiscountPercent('0');
       setNotes('');
+      setFormError('');
       setShowAddForm(false);
     } catch {
       // AdminDashboard surfaces the error banner
@@ -264,14 +282,27 @@ export const AdminCreditLedgerTab: React.FC<AdminCreditLedgerTabProps> = ({
             </div>
           )}
 
+          {formError && (
+            <div
+              role="alert"
+              className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold"
+            >
+              {formError}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
           <label className="block space-y-1 text-xs">
             <span className="font-bold text-slate-700">{lang === 'ar' ? 'اسم المطعم *' : 'Restaurant *'}</span>
             <input
               type="text"
               required
+              minLength={2}
               value={restaurantName}
-              onChange={(e) => setRestaurantName(e.target.value)}
+              onChange={(e) => {
+                setRestaurantName(e.target.value);
+                if (formError) setFormError('');
+              }}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-300"
             />
           </label>

@@ -10,8 +10,9 @@ import {
   X,
 } from 'lucide-react';
 import type { B2BOrder, Lang, StoreConfig } from '../../types/tawrida';
-import { uploadCustomerBankReceipt } from '../../services/tawridaApi';
+import { TawridaStoreManager } from '../../services/tawridaStoreManager';
 import { compressImageToUploadDataUrl } from '../../utils/imageUploader';
+import { buildInvoiceShareUrl } from '../../utils/firestoreSanitizers';
 import {
   buildTawridaWhatsAppMessage,
   createWhatsAppConfirmUrl,
@@ -64,16 +65,12 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
     setUploadingReceipt(true);
     try {
       const dataUrl = await compressImageToUploadDataUrl(file, {
-        maxWidth: 960,
-        maxHeight: 960,
-        quality: 0.78,
+        maxWidth: 720,
+        maxHeight: 720,
+        quality: 0.68,
       });
-      const res = await uploadCustomerBankReceipt({
-        orderNumber: order.orderNumber,
-        contactPhone: order.contactPhone,
-        imageDataUrl: dataUrl,
-      });
-      onOrderUpdated?.(res.order);
+      const updated = await TawridaStoreManager.uploadCustomerBankReceipt(order, dataUrl);
+      onOrderUpdated?.(updated);
     } catch (err) {
       setReceiptError(
         err instanceof Error ? err.message : copy.receiptUploadFailed
@@ -83,7 +80,7 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
     }
   };
 
-  const invoiceUrl = `${resolvePublicBaseUrl(config)}/?invoice=${encodeURIComponent(order.orderNumber)}`;
+  const invoiceUrl = buildInvoiceShareUrl(resolvePublicBaseUrl(config), order);
   const waMessage = buildTawridaWhatsAppMessage(order, config, invoiceUrl, lang);
   const waUrl = createWhatsAppConfirmUrl(config.whatsappNumber, waMessage);
   const deliveryTime = formatTime12h(config.deliveryTime);

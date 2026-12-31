@@ -97,11 +97,11 @@ export const DriverDeliveryTab: React.FC<DriverDeliveryTabProps> = ({
     if (!onManageDriverAccess) return;
     setDriverAccessError('');
     const cleanPin = normalizeArabicDigits(driverPinInput).trim();
-    if (action !== 'disable' && (cleanPin || !driverAccessStatus?.hasPin) && !isValidDriverPin(cleanPin)) {
+    if (action !== 'disable' && !isValidDriverPin(cleanPin)) {
       setDriverAccessError(
         lang === 'ar'
-          ? 'يجب أن يتكون رمز PIN من 4 إلى 6 أرقام فقط.'
-          : 'Driver PIN must be 4 to 6 digits.'
+          ? 'أدخل رمز PIN للمندوب (من 4 إلى 6 أرقام فقط) لإنشاء أو تحديث الرابط.'
+          : 'Enter a 4 to 6 digit driver PIN to enable or rotate the link.'
       );
       return;
     }
@@ -342,8 +342,8 @@ export const DriverDeliveryTab: React.FC<DriverDeliveryTabProps> = ({
                   <Lock className="w-3 h-3 text-[#059669]" />
                   {driverAccessStatus?.hasPin
                     ? lang === 'ar'
-                      ? 'تغيير رمز PIN (اختياري، 4-6 أرقام)'
-                      : 'New PIN (optional, 4-6 digits)'
+                      ? 'رمز PIN الجديد للتحديث (4-6 أرقام)'
+                      : 'New PIN to rotate (4-6 digits)'
                     : lang === 'ar'
                       ? 'تعيين رمز PIN (4-6 أرقام)'
                       : 'Set Driver PIN (4-6 digits)'}

@@ -157,6 +157,21 @@ export interface ShopperCopy {
   fillDailyDone: string;
   fillFull: string;
   fillFullDone: string;
+  sheetSearchPlaceholder: string;
+  sheetFilterAll: string;
+  sheetFilterMissing: string;
+  sheetFilterInCart: string;
+  sheetProgressLabel: (inCart: number, total: number) => string;
+  usualQtyLabel: (qty: number) => string;
+  saveUsualQtyBtn: string;
+  usualQtySavedMsg: string;
+  saveCartAsDailySheetBtn: (n: number) => string;
+  savedCartAsDailyMsg: string;
+  fillAlertFilled: (n: number) => string;
+  fillAlertOutOfStock: (names: string) => string;
+  fillAlertCapped: (count: number) => string;
+  pantryLinkRememberedBadge: string;
+  noSheetFilterMatches: string;
   inCartUnitsLabel: (count: number) => string;
   proceedCheckout: string;
   tierDaily: string;
@@ -405,6 +420,21 @@ const COPY_MAP: Record<ShopperLang, ShopperCopy> = {
     fillDailyDone: 'تمت تعبئة الأساسيات',
     fillFull: 'إضافة قائمتي كاملة',
     fillFullDone: 'تمت إضافة القائمة للسلة',
+    sheetSearchPlaceholder: 'ابحث داخل قائمتك اليومية...',
+    sheetFilterAll: 'الكل',
+    sheetFilterMissing: 'المتبقي',
+    sheetFilterInCart: 'بالسلة',
+    sheetProgressLabel: (inCart, total) => `${inCart} من ${total} أصناف بالسلة`,
+    usualQtyLabel: (qty) => `معتاد: ${qty}`,
+    saveUsualQtyBtn: 'اعتمد ككمية معتادة',
+    usualQtySavedMsg: 'تم حفظ الكمية المعتادة',
+    saveCartAsDailySheetBtn: (n) => `احفظ السلة كقائمتي اليومية (${n})`,
+    savedCartAsDailyMsg: 'تم تحديث قائمتك اليومية بالكميات الحالية',
+    fillAlertFilled: (n) => `تمت تعبئة ${n} صنف بالكميات المعتادة`,
+    fillAlertOutOfStock: (names) => `غير متوفر اليوم: ${names}`,
+    fillAlertCapped: (count) => `تم تعديل كمية ${count} صنف حسب المخزون المتاح`,
+    pantryLinkRememberedBadge: 'قائمتك محفوظة على هذا الجوال',
+    noSheetFilterMatches: 'لا توجد أصناف مطابقة داخل قائمتك.',
     inCartUnitsLabel: (count) => `في السلة الآن (${count} وحدة): `,
     proceedCheckout: 'إتمام الطلب الآن',
     tierDaily: 'أساسياتك اليومية (60%+)',
@@ -661,6 +691,21 @@ const COPY_MAP: Record<ShopperLang, ShopperCopy> = {
     fillDailyDone: 'Daily Staples Added',
     fillFull: 'Add Full List to Cart',
     fillFullDone: 'Full List Added',
+    sheetSearchPlaceholder: 'Search inside your daily list...',
+    sheetFilterAll: 'All',
+    sheetFilterMissing: 'Not Added',
+    sheetFilterInCart: 'In Cart',
+    sheetProgressLabel: (inCart, total) => `${inCart} of ${total} items in cart`,
+    usualQtyLabel: (qty) => `Usual: ${qty}`,
+    saveUsualQtyBtn: 'Save as usual qty',
+    usualQtySavedMsg: 'Usual qty saved',
+    saveCartAsDailySheetBtn: (n) => `Save Cart as My Daily Sheet (${n})`,
+    savedCartAsDailyMsg: 'Daily sheet updated with your current quantities',
+    fillAlertFilled: (n) => `Filled ${n} items with your usual quantities`,
+    fillAlertOutOfStock: (names) => `Out of stock today: ${names}`,
+    fillAlertCapped: (count) => `Adjusted ${count} item(s) to available stock`,
+    pantryLinkRememberedBadge: 'Saved on this phone',
+    noSheetFilterMatches: 'No items match inside your kitchen sheet.',
     inCartUnitsLabel: (count) => `In Cart (${count} units): `,
     proceedCheckout: 'Proceed to Checkout',
     tierDaily: 'Daily Staples (60%+)',
@@ -917,6 +962,21 @@ const COPY_MAP: Record<ShopperLang, ShopperCopy> = {
     fillDailyDone: 'روزانہ کا سامان شامل ہو گیا',
     fillFull: 'پوری لسٹ شامل کریں',
     fillFullDone: 'پوری لسٹ شامل ہو گئی',
+    sheetSearchPlaceholder: 'اپنی روزانہ لسٹ میں تلاش کریں...',
+    sheetFilterAll: 'سب',
+    sheetFilterMissing: 'باقی',
+    sheetFilterInCart: 'ٹوکری میں',
+    sheetProgressLabel: (inCart, total) => `${total} میں سے ${inCart} آئٹمز ٹوکری میں`,
+    usualQtyLabel: (qty) => `معمول: ${qty}`,
+    saveUsualQtyBtn: 'معمول کی مقدار محفوظ کریں',
+    usualQtySavedMsg: 'معمول کی مقدار محفوظ ہو گئی',
+    saveCartAsDailySheetBtn: (n) => `ٹوکری کو روزانہ لسٹ بنائیں (${n})`,
+    savedCartAsDailyMsg: 'آپ کی روزانہ لسٹ موجودہ مقدار کے ساتھ محفوظ ہو گئی',
+    fillAlertFilled: (n) => `${n} آئٹمز معمول کی مقدار کے ساتھ بھر دیے گئے`,
+    fillAlertOutOfStock: (names) => `آج دستیاب نہیں: ${names}`,
+    fillAlertCapped: (count) => `${count} آئٹم کی مقدار دستیاب اسٹاک کے مطابق کی گئی`,
+    pantryLinkRememberedBadge: 'یہ لسٹ اس فون پر محفوظ ہے',
+    noSheetFilterMatches: 'آپ کی لسٹ میں کوئی آئٹم نہیں ملا۔',
     inCartUnitsLabel: (count) => `ٹوکری میں (${count} یونٹ): `,
     proceedCheckout: 'آرڈر مکمل کریں',
     tierDaily: 'روزانہ کی ضروریات (60%+)',
@@ -1173,6 +1233,21 @@ const COPY_MAP: Record<ShopperLang, ShopperCopy> = {
     fillDailyDone: 'रोज़ का सामान जुड़ गया',
     fillFull: 'पूरी लिस्ट कार्ट में डालें',
     fillFullDone: 'पूरी लिस्ट जुड़ गई',
+    sheetSearchPlaceholder: 'अपनी रोज़ाना लिस्ट में खोजें...',
+    sheetFilterAll: 'सभी',
+    sheetFilterMissing: 'बाकी',
+    sheetFilterInCart: 'कार्ट में',
+    sheetProgressLabel: (inCart, total) => `${total} में से ${inCart} आइटम कार्ट में`,
+    usualQtyLabel: (qty) => `नियमित: ${qty}`,
+    saveUsualQtyBtn: 'नियमित मात्रा सेव करें',
+    usualQtySavedMsg: 'नियमित मात्रा सेव हो गई',
+    saveCartAsDailySheetBtn: (n) => `कार्ट को रोज़ाना लिस्ट बनाएं (${n})`,
+    savedCartAsDailyMsg: 'आपकी रोज़ाना लिस्ट नई मात्रा के साथ अपडेट हो गई',
+    fillAlertFilled: (n) => `${n} आइटम नियमित मात्रा के साथ भर दिए गए`,
+    fillAlertOutOfStock: (names) => `आज स्टॉक में नहीं: ${names}`,
+    fillAlertCapped: (count) => `${count} आइटम उपलब्ध स्टॉक के अनुसार सेट किए गए`,
+    pantryLinkRememberedBadge: 'यह लिस्ट इस फोन पर सेव है',
+    noSheetFilterMatches: 'आपकी लिस्ट में कोई आइटम नहीं मिला।',
     inCartUnitsLabel: (count) => `कार्ट में (${count} यूनिट): `,
     proceedCheckout: 'ऑर्डर पूरा करें',
     tierDaily: 'रोज़ का ज़रूरी सामान (60%+)',
@@ -1429,6 +1504,21 @@ const COPY_MAP: Record<ShopperLang, ShopperCopy> = {
     fillDailyDone: 'দৈনন্দিন পণ্য যোগ হয়েছে',
     fillFull: 'পুরো তালিকা কার্টে যোগ করুন',
     fillFullDone: 'পুরো তালিকা যোগ হয়েছে',
+    sheetSearchPlaceholder: 'আপনার দৈনিক তালিকায় খুঁজুন...',
+    sheetFilterAll: 'সব',
+    sheetFilterMissing: 'বাকি',
+    sheetFilterInCart: 'কার্টে আছে',
+    sheetProgressLabel: (inCart, total) => `${total}টির মধ্যে ${inCart}টি কার্টে আছে`,
+    usualQtyLabel: (qty) => `নিয়মিত: ${qty}`,
+    saveUsualQtyBtn: 'নিয়মিত পরিমাণ সেভ করুন',
+    usualQtySavedMsg: 'নিয়মিত পরিমাণ সেভ হয়েছে',
+    saveCartAsDailySheetBtn: (n) => `কার্টকে দৈনিক তালিকা করুন (${n})`,
+    savedCartAsDailyMsg: 'বর্তমান পরিমাণে আপনার দৈনিক তালিকা আপডেট হয়েছে',
+    fillAlertFilled: (n) => `${n}টি পণ্য নিয়মিত পরিমাণে যোগ হয়েছে`,
+    fillAlertOutOfStock: (names) => `আজ স্টকে নেই: ${names}`,
+    fillAlertCapped: (count) => `${count}টি পণ্যের পরিমাণ স্টক অনুযায়ী ঠিক করা হয়েছে`,
+    pantryLinkRememberedBadge: 'এই ফোনে তালিকা সেভ আছে',
+    noSheetFilterMatches: 'আপনার তালিকায় কোনো পণ্য মেলেনি।',
     inCartUnitsLabel: (count) => `কার্টে (${count} ইউনিট): `,
     proceedCheckout: 'অর্ডার সম্পন্ন করুন',
     tierDaily: 'দৈনন্দিন পণ্য (60%+)',
