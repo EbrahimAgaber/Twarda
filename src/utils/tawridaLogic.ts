@@ -16,6 +16,7 @@ import {
   WholesaleUnit,
 } from '../types/tawrida';
 import { calculateVatBreakdown } from './zatca';
+import { findCuratedPlasticsEntry } from '../data/plasticsCatalog';
 
 /**
  * Converts Eastern Arabic-Indic (٠-٩) and Persian (۰-۹) digits to Western ASCII digits (0-9).
@@ -1291,12 +1292,17 @@ export function parseTawridaCatalogCsv(
     const imageUrl =
       rawImage || DEFAULT_CSV_IMAGE_BY_CATEGORY[cat] || '/images/catalog/takeaway-packaging.jpg';
 
+    // Rows matching the curated plastics list keep their stable id, aisle and clean names
+    // so shopper grouping/translations work. Everything else comes from the CSV row itself.
+    const curated = findCuratedPlasticsEntry({ sku, nameAr, nameEn });
+
     parsed.push({
-      id: safeId,
+      id: curated ? curated.id : safeId,
       sku,
-      nameAr,
-      nameEn,
-      category: cat,
+      nameAr: curated ? curated.name.ar : nameAr,
+      nameEn: curated ? curated.name.en : nameEn,
+      ...(curated ? { subCategory: curated.subCategory } : {}),
+      category: curated ? 'disposables' : cat,
       unit,
       unitLabelAr: WHOLESALE_UNITS[unit].ar,
       unitLabelEn: WHOLESALE_UNITS[unit].en,

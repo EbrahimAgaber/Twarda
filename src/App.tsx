@@ -31,7 +31,6 @@ import {
   subscribeToAuth,
 } from './services/tawridaFirebase';
 import { TawridaStoreManager } from './services/tawridaStoreManager';
-import { mergeCatalogWithBundledPlastics } from './data/plasticsCatalog';
 import {
   calculateAuthoritativeOrder,
   formatSAR,
@@ -312,7 +311,7 @@ export default function App() {
     const unsubscribe = TawridaStoreManager.subscribeStorefront({
       onConfig: (nextConfig) => setConfig(nextConfig),
       onProducts: (nextProducts) => {
-        setProducts(mergeCatalogWithBundledPlastics(nextProducts));
+        setProducts(nextProducts);
         setCatalogLoading(false);
         window.clearTimeout(loadSafetyTimer);
       },
@@ -779,7 +778,7 @@ export default function App() {
   const handlePublicDataChanged = useCallback(
     (nextConfig: StoreConfig, nextProducts: WholesaleProduct[]) => {
       setConfig(nextConfig);
-      setProducts(mergeCatalogWithBundledPlastics(nextProducts));
+      setProducts(nextProducts);
     },
     []
   );

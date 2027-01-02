@@ -22,9 +22,7 @@ import {
   Zap,
   Percent,
   ImageOff,
-  CloudUpload,
 } from 'lucide-react';
-import { BUNDLED_PLASTICS_ADMIN_PRODUCTS } from '../../../data/plasticsCatalog';
 import {
   WHOLESALE_UNITS,
   type BulkPriceTier,
@@ -134,7 +132,6 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
     items: WholesaleProduct[];
   } | null>(null);
   const [csvImportMode, setCsvImportMode] = useState<'merge' | 'replace'>('merge');
-  const [syncingPlastics, setSyncingPlastics] = useState(false);
   const [actionError, setActionError] = useState('');
   const [feedback, setFeedback] = useState('');
 
@@ -880,28 +877,6 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
     }
   };
 
-  const handleSyncPlasticsCatalog = async () => {
-    setActionError('');
-    setSyncingPlastics(true);
-    try {
-      await onBulkImport(BUNDLED_PLASTICS_ADMIN_PRODUCTS, 'merge');
-      flashMessage(
-        lang === 'ar'
-          ? `تم حفظ ومزامنة ${BUNDLED_PLASTICS_ADMIN_PRODUCTS.length} صنف من البلاستيكات في قاعدة البيانات بنجاح`
-          : `Synced all ${BUNDLED_PLASTICS_ADMIN_PRODUCTS.length} plastics products to Cloud DB`
-      );
-    } catch (err) {
-      setActionError(
-        formatErrorMessage(
-          err,
-          'تعذر مزامنة أصناف البلاستيكات مع قاعدة البيانات.',
-          'Failed to sync plastics catalog to Cloud DB.'
-        )
-      );
-    } finally {
-      setSyncingPlastics(false);
-    }
-  };
 
   const openNewProductModal = () => {
     setUploadError('');
@@ -1262,29 +1237,6 @@ export const AdminCatalogTab: React.FC<AdminCatalogTabProps> = ({
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F2942]" />
             <span>{lang === 'ar' ? 'نموذج CSV' : 'Template'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={syncingPlastics}
-            onClick={() => void handleSyncPlasticsCatalog()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 disabled:opacity-50 border border-amber-300 text-xs font-bold text-amber-900 cursor-pointer min-h-[40px]"
-            data-testid="admin-sync-plastics-btn"
-          >
-            {syncingPlastics ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <CloudUpload className="w-3.5 h-3.5 text-amber-700" />
-            )}
-            <span>
-              {syncingPlastics
-                ? lang === 'ar'
-                  ? 'جاري مزامنة البلاستيكات...'
-                  : 'Syncing Plastics...'
-                : lang === 'ar'
-                  ? `حفظ البلاستيكات (${BUNDLED_PLASTICS_ADMIN_PRODUCTS.length})`
-                  : `Sync Plastics (${BUNDLED_PLASTICS_ADMIN_PRODUCTS.length})`}
-            </span>
           </button>
         </div>
 
