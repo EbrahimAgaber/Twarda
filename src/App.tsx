@@ -31,7 +31,6 @@ import {
   subscribeToAuth,
 } from './services/tawridaFirebase';
 import { TawridaStoreManager } from './services/tawridaStoreManager';
-import { isVerifiedOwnerAdmin, subscribeToAuth } from './services/tawridaFirebase';
 import {
   calculateAuthoritativeOrder,
   formatSAR,
