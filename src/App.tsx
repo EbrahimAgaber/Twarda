@@ -31,7 +31,6 @@ import {
   subscribeToAuth,
 } from './services/tawridaFirebase';
 import { TawridaStoreManager } from './services/tawridaStoreManager';
-import { isVerifiedOwnerAdmin, subscribeToAuth } from './services/tawridaFirebase';
 import {
   calculateAuthoritativeOrder,
   formatSAR,
@@ -141,14 +140,6 @@ export default function App() {
   const [adminAuthenticated, setAdminAuthenticated] = useState(() =>
     isVerifiedOwnerAdmin(auth.currentUser)
   );
-
-  useEffect(() => {
-    return subscribeToAuth((user) => {
-      if (isVerifiedOwnerAdmin(user)) {
-        setAdminAuthenticated(true);
-      }
-    });
-  }, []);
 
   const [shopperLang, setShopperLang] = useState<ShopperLang>(() => {
     try {

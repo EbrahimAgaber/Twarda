@@ -1026,24 +1026,6 @@ const DEFAULT_CSV_IMAGE_BY_CATEGORY: Record<string, string> = {
 };
 
 /**
- * Returns a clean local category/sub-category fallback photo when an external image
- * is missing or temporarily unavailable.
- */
-export function getProductFallbackImageUrl(
-  product: Pick<WholesaleProduct, 'category' | 'subCategory'>
-): string {
-  const sub = (product.subCategory || '').toLowerCase();
-  if (sub === 'bags_liners') return '/images/catalog/garbage-bags.jpg';
-  if (sub === 'cutlery_skewers' || sub === 'tissues_rolls') {
-    return '/images/catalog/cutlery-napkins.jpg';
-  }
-  if (sub === 'cleaning_pos' || sub === 'gloves_hygiene') {
-    return '/images/catalog/cleaning-supplies.jpg';
-  }
-  return DEFAULT_CSV_IMAGE_BY_CATEGORY[product.category] || '/images/catalog/takeaway-packaging.jpg';
-}
-
-/**
  * Normalizes Google Drive share/view image URLs into direct thumbnail URLs that
  * load reliably inside <img> elements on Safari/Chrome/iOS.
  */
@@ -1207,34 +1189,16 @@ export function parseTawridaCatalogCsv(
   const nameEnIdx = col('name_en', 'product_name_en', 'english_name', 'title_en');
   const catIdx = col('category', 'category_id', 'cat', 'section', 'department', 'القسم', 'التصنيف');
   const unitIdx = col('unit', 'uom', 'unit_name', 'packaging', 'الوحدة');
-  const packArIdx = col(
-    'pack_specs_ar',
-    'pack_specs',
-    'pack_breakdown',
-    'specs_ar',
-    'specs',
-    'description',
-    'التعبئة'
-  );
-  const packEnIdx = col('pack_specs_en', 'pack_breakdown', 'specs_en');
-  const priceIdx = col('selling_price', 'price', 'unit_price', 'wholesale_price', 'السعر');
+  const packArIdx = col('pack_specs_ar', 'pack_specs', 'specs_ar', 'specs', 'description', 'التعبئة');
+  const packEnIdx = col('pack_specs_en', 'specs_en');
+  const priceIdx = col('price', 'unit_price', 'selling_price', 'wholesale_price', 'السعر');
   const saleIdx = col('sale_price', 'discount_price', 'offer_price', 'سعر_العرض');
-  const costIdx = col('cost_price', 'unit_price_(cost)', 'cost', 'purchase_price', 'التكلفة');
+  const costIdx = col('cost_price', 'cost', 'purchase_price', 'التكلفة');
   const tiersIdx = col('bulk_tiers', 'tiers', 'volume_pricing');
   const moqIdx = col('moq', 'min_qty', 'min_order', 'الحد_الأدنى');
   const stockIdx = col('stock', 'stock_quantity', 'quantity', 'qty', 'inventory', 'الكمية', 'المخزون');
   const activeIdx = col('active', 'enabled', 'status', 'نشط');
-  const imageIdx = col(
-    'product_image_url',
-    'image_url',
-    'image',
-    'photo',
-    'photo_url',
-    'img',
-    'picture',
-    'الصورة',
-    'رابط_الصورة'
-  );
+  const imageIdx = col('image_url', 'image', 'photo', 'photo_url', 'img', 'picture', 'الصورة', 'رابط_الصورة');
 
   const nowIso = options?.nowIso || new Date().toISOString();
   const defaultCategory =

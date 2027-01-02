@@ -1,17 +1,11 @@
 import type {
   CatalogCategory,
-  PlasticsAisleId,
-  PlasticsAisleMeta,
   ProduceAisleId,
   ProduceAisleMeta,
   StoreConfig,
   WholesaleProduct,
   WholesaleUnit,
 } from '../types/tawrida';
-import {
-  findCuratedPlasticsEntry,
-  getCuratedPlasticsTranslation,
-} from '../data/plasticsCatalog';
 import { getAllCategories, normalizeArabicDigits, normalizeArabicText } from './tawridaLogic';
 import type { ShopperLang } from './shopperI18n';
 
@@ -165,19 +159,10 @@ const PHRASE_DICT: Record<string, QuadTerm> = {
   'اكياس قمامه': { en: 'Trash Bags', ur: 'کوڑا تھیلے', hi: 'कचरा बैग', bn: 'ময়লার ব্যাগ' },
   'اكياس نفايات': { en: 'Garbage Bags', ur: 'کوڑا تھیلے', hi: 'कचरा बैग', bn: 'ময়লার ব্যাগ' },
   'اكياس تغليف': { en: 'Packing Bags', ur: 'پیکنگ بیگ', hi: 'पैकिंग बैग', bn: 'প্যাকিং ব্যাগ' },
-  'اكياس علاقي': { en: 'Carry Bags', ur: 'شاپر بیگ', hi: 'कैरी बैग', bn: 'ক্যারি ব্যাগ' },
-  'اكياس ورق': { en: 'Paper Bags', ur: 'پیپر بیگ', hi: 'पेपर बैग', bn: 'পেপার ব্যাগ' },
   'رول قصدير': { en: 'Aluminum Foil Roll', ur: 'ایلومینیم فوائل رول', hi: 'एल्युमिनियम फॉइल रोल', bn: 'অ্যালুমিনিয়াম ফয়েল রোল' },
   'ورق زبده': { en: 'Baking Parchment', ur: 'بیکنگ پیپر', hi: 'बेकिंग पेपर', bn: 'বেকিং পেপার' },
-  'ورق طابعه': { en: 'Thermal Receipt Paper', ur: 'تھرمل رسید پیپر', hi: 'थर्मल रसीद पेपर', bn: 'থার্মাল রিসিট পেপার' },
   'سائل صحون': { en: 'Dishwashing Liquid', ur: 'برتن دھونے کا صابن', hi: 'बर्तन धोने का लिक्विड', bn: 'বাসন ধোয়ার লিকুইড' },
   'سائل غسيل': { en: 'Washing Liquid', ur: 'دھلائی لیکوڈ', hi: 'धुलाई लिक्विड', bn: 'ধোয়ার লিকুইড' },
-  'صابون يد': { en: 'Hand Wash Soap', ur: 'ہاتھ دھونے کا صابن', hi: 'हैंड वॉश साबुन', bn: 'হ্যান্ড ওয়াশ সাবান' },
-  'ملمع زجاج': { en: 'Glass Cleaner', ur: 'شیشہ کلینر', hi: 'ग्लास क्लीनर', bn: 'গ্লাস ক্লিনার' },
-  'غطاء راس': { en: 'Hair Net', ur: 'ہیئر نیٹ', hi: 'हेयर नेट', bn: 'হেয়ার নেট' },
-  'رباط راس': { en: 'Hair Net', ur: 'ہیئر نیٹ', hi: 'हेयर नेट', bn: 'হেয়ার নেট' },
-  'اعواد اسنان': { en: 'Toothpicks', ur: 'ٹوتھ پکس', hi: 'टूथपिक', bn: 'টুথপিক' },
-  'قدر مقلوبه': { en: 'Maqluba Aluminum Pot', ur: 'مقلوبہ ایلومینیم دیگچہ', hi: 'मकलूबा एल्युमिनियम पॉट', bn: 'মাকলুবা অ্যালুমিনিয়াম পাত্র' },
   'حبه / عبوه': { en: 'Unit / Pack', ur: 'عدد / پیک', hi: 'पीस / पैक', bn: 'পিস / প্যাক' },
   'وزن / كيلو': { en: 'By Weight / Kg', ur: 'وزن / کلو', hi: 'वज़न / किलो', bn: 'ওজন / কেজি' },
 };
@@ -389,46 +374,19 @@ const TOKEN_DICT: Record<string, QuadTerm> = {
   شوك: { en: 'Forks', ur: 'کانٹے', hi: 'कांटे', bn: 'কাঁটাচামচ' },
   سكاكين: { en: 'Knives', ur: 'چھریاں', hi: 'चाकू', bn: 'ছুরি' },
   مناديل: { en: 'Tissues', ur: 'ٹشو', hi: 'टिशू', bn: 'টিস্যু' },
-  مناشف: { en: 'Towels', ur: 'تولیہ', hi: 'तौलिया', bn: 'তোয়ালে' },
-  قفاز: { en: 'Gloves', ur: 'دستانے', hi: 'दस्ताने', bn: 'গ্লাভস' },
   قفازات: { en: 'Gloves', ur: 'دستانے', hi: 'दस्ताने', bn: 'গ্লাভস' },
-  كمامه: { en: 'Face Mask', ur: 'فیس ماسک', hi: 'फेस मास्क', bn: 'ফেস মাস্ক' },
-  كمامات: { en: 'Face Masks', ur: 'فیس ماسک', hi: 'फेस मास्क', bn: 'ফেস মাস্ক' },
   قصدير: { en: 'Foil', ur: 'فوائل', hi: 'फॉइल', bn: 'ফয়েল' },
-  المنيوم: { en: 'Aluminum', ur: 'ایلومینیم', hi: 'एल्युमिनियम', bn: 'অ্যালুমিনিয়াম' },
   نايلون: { en: 'Cling Film', ur: 'کلنگ فلم', hi: 'क्लिंग फिल्म', bn: 'ক্লিং ফিল্ম' },
   صابون: { en: 'Soap', ur: 'صابن', hi: 'साबुन', bn: 'সাবান' },
-  كلوركس: { en: 'Clorox Bleach', ur: 'کلوریکس بلیچ', hi: 'क्लोरॉक्स ब्लीच', bn: 'ক্লোরক্স ব্লিচ' },
-  فيري: { en: 'Fairy', ur: 'فیری', hi: 'फेयरी', bn: 'ফেয়ারি' },
-  ديتول: { en: 'Dettol', ur: 'ڈیٹول', hi: 'डेटॉल', bn: 'ডেটল' },
-  جنتو: { en: 'Gento', ur: 'جنٹو', hi: 'जेंटो', bn: 'জেন্টো' },
+  كلوركس: { en: 'Bleach', ur: 'بلیچ', hi: 'ब्लीच', bn: 'ব্লিচ' },
   مبيض: { en: 'Bleach', ur: 'بلیچ', hi: 'ब्लीच', bn: 'ব্লিচ' },
   معقم: { en: 'Sanitizer', ur: 'سینیٹائزر', hi: 'सैनिटाइज़र', bn: 'স্যানিটাইজার' },
   مطهر: { en: 'Disinfectant', ur: 'ڈس انفیکٹنٹ', hi: 'कीटाणुनाशक', bn: 'জীবাণুনাশক' },
   منظف: { en: 'Cleaner', ur: 'کلینر', hi: 'क्लीनर', bn: 'ক্লিনার' },
-  ملمع: { en: 'Polish', ur: 'پالش', hi: 'पॉलिश', bn: 'পলিশ' },
-  زجاج: { en: 'Glass', ur: 'شیشہ', hi: 'शीशा', bn: 'কাচ' },
   اسفنج: { en: 'Sponge', ur: 'اسپنج', hi: 'स्पंज', bn: 'স্পঞ্জ' },
   بلاستيك: { en: 'Plastic', ur: 'پلاسٹک', hi: 'प्लास्टिक', bn: 'প্লাস্টিক' },
   ورقي: { en: 'Paper', ur: 'کاغذی', hi: 'पेपर', bn: 'পেপার' },
   ورقيه: { en: 'Paper', ur: 'کاغذی', hi: 'पेपर', bn: 'পেপার' },
-  خشب: { en: 'Wooden', ur: 'لکڑی', hi: 'लकड़ी', bn: 'কাঠের' },
-  ذهبي: { en: 'Gold', ur: 'گولڈن', hi: 'गोल्डन', bn: 'সোনালী' },
-  فضي: { en: 'Silver', ur: 'سلور', hi: 'सिल्वर', bn: 'রুপালী' },
-  شفاف: { en: 'Clear', ur: 'شفاف', hi: 'क्लियर', bn: 'স্বচ্ছ' },
-  علاقي: { en: 'Carry Bag', ur: 'شاپر بیگ', hi: 'कैरी बैग', bn: 'ক্যারি ব্যাগ' },
-  مقسم: { en: 'Compartment', ur: 'خانے والا', hi: 'कम्पार्टमेंट', bn: 'বিভক্ত' },
-  مشاوي: { en: 'Grill', ur: 'گرل', hi: 'ग्रिल', bn: 'গ্রিল' },
-  برياني: { en: 'Biryani', ur: 'بریانی', hi: 'बिरयानी', bn: 'বিরিয়ানি' },
-  بروست: { en: 'Broast', ur: 'بروسٹ', hi: 'ब्रोस्ट', bn: 'ব্রোস্ট' },
-  ايدام: { en: 'Curry', ur: 'سالن', hi: 'करी', bn: 'কারি' },
-  قماش: { en: 'Cloth', ur: 'کپڑا', hi: 'कपड़ा', bn: 'কাপড়' },
-  ميكروفايبر: { en: 'Microfiber', ur: 'مائیکرو فائبر', hi: 'माइक्रोफाइबर', bn: 'মাইক্রোফাইবার' },
-  حامل: { en: 'Holder', ur: 'ہولڈر', hi: 'होल्डर', bn: 'হোল্ডার' },
-  وعاء: { en: 'Container', ur: 'کنٹینر', hi: 'कंटेनर', bn: 'কন্টেইনার' },
-  اوعيه: { en: 'Containers', ur: 'کنٹینر', hi: 'कंटेनर', bn: 'কন্টেইনার' },
-  قدر: { en: 'Pot', ur: 'دیگچہ', hi: 'पॉट', bn: 'পাত্র' },
-  باله: { en: 'Bale', ur: 'گانٹھ', hi: 'गांठ', bn: 'বেল' },
   سفري: { en: 'Takeaway', ur: 'ٹیک اوے', hi: 'टेकअवे', bn: 'টেকঅ্যাওয়ে' },
   غطاء: { en: 'Lid', ur: 'ڈھکن', hi: 'ढक्कन', bn: 'ঢাকনা' },
   اغطيه: { en: 'Lids', ur: 'ڈھکن', hi: 'ढक्कन', bn: 'ঢাকনা' },
@@ -449,10 +407,10 @@ const UNIT_LABELS: Record<WholesaleUnit, Record<ShopperLang, string>> = {
 
 const CATEGORY_TRANSLATIONS: Record<string, QuadTerm> = {
   disposables: {
-    en: 'Plastics & Disposables',
-    ur: 'پلاسٹک اور پیکجنگ',
-    hi: 'प्लास्टिक और पैकेजिंग',
-    bn: 'প্লাস্টিক ও প্যাকেজিং',
+    en: 'Disposables & Packaging',
+    ur: 'پیکجنگ و ڈسپوزایبل',
+    hi: 'पैकेजिंग और डिस्पोज़ेबल',
+    bn: 'প্যাকেজিং ও ডিসপোজেবল',
   },
   cleaning: {
     en: 'Cleaning & Hygiene',
@@ -544,138 +502,6 @@ const AISLE_TRANSLATIONS: Record<
   },
 };
 
-const PLASTICS_AISLE_TRANSLATIONS: Record<
-  PlasticsAisleId,
-  { name: QuadTerm; hint: QuadTerm }
-> = {
-  bags_liners: {
-    name: {
-      en: 'Bags & Trash Liners',
-      ur: 'تھیلے اور کوڑا بیگز',
-      hi: 'बैग और कचरा लाइनर',
-      bn: 'ব্যাগ ও ময়লার ব্যাগ',
-    },
-    hint: {
-      en: 'Paper bags · Carry bags · Food bags · Trash liners',
-      ur: 'پیپر بیگ · شاپر بیگ · فوڈ بیگ · کوڑا تھیلے',
-      hi: 'पेपर बैग · कैरी बैग · फूड बैग · कचरा बैग',
-      bn: 'পেপার ব্যাগ · ক্যারি ব্যাগ · ফুড ব্যাগ · ময়লার ব্যাগ',
-    },
-  },
-  takeaway_boxes: {
-    name: {
-      en: 'Takeaway Boxes & Sauce Cups',
-      ur: 'ٹیک اوے باکس اور ساس کپ',
-      hi: 'टेकअवे बॉक्स और सॉस कप',
-      bn: 'টেকঅ্যাওয়ে বক্স ও সস কাপ',
-    },
-    hint: {
-      en: 'Broast boxes · Meal bowls · Garlic & chili cups',
-      ur: 'بروسٹ باکس · سالن پیالے · لہسن اور چلی کپ',
-      hi: 'ब्रोस्ट बॉक्स · करी बाउल · लहसुन और चिली कप',
-      bn: 'ব্রোস্ট বক্স · কারি বাটি · রসুন ও চিলি কাপ',
-    },
-  },
-  plates_bowls: {
-    name: {
-      en: 'Plates & Bowls',
-      ur: 'پلیٹیں اور پیالے',
-      hi: 'प्लेट और बाउल',
-      bn: 'প্লেট ও বাটি',
-    },
-    hint: {
-      en: 'Grill plates · Biryani plates · Compartment · Gold',
-      ur: 'گرل پلیٹ · بریانی پلیٹ · خانے والی · گولڈن',
-      hi: 'ग्रिल प्लेट · बिरयानी प्लेट · कम्पार्टमेंट · गोल्डन',
-      bn: 'গ্রিল প্লেট · বিরিয়ানি প্লেট · বিভক্ত · সোনালী',
-    },
-  },
-  foil_containers: {
-    name: {
-      en: 'Aluminum Foil & Containers',
-      ur: 'ایلومینیم فوائل اور کنٹینرز',
-      hi: 'एल्युमिनियम फॉइल और कंटेनर',
-      bn: 'অ্যালুমিনিয়াম ফয়েল ও কন্টেইনার',
-    },
-    hint: {
-      en: 'Foil rolls · Foil containers · Maqluba pots · Trays',
-      ur: 'فوائل رول · ایلومینیم کنٹینر · مقلوبہ دیگچہ · ٹرے',
-      hi: 'फॉइल रोल · एल्युमिनियम कंटेनर · मकलूबा पॉट · ट्रे',
-      bn: 'ফয়েল রোল · অ্যালুমিনিয়াম কন্টেইনার · মাকলুবা পাত্র · ট্রে',
-    },
-  },
-  cups_holders: {
-    name: {
-      en: 'Cups, Lids & Holders',
-      ur: 'کپ اور کپ ہولڈرز',
-      hi: 'कप और कप होल्डर',
-      bn: 'কাপ ও কাপ হোল্ডার',
-    },
-    hint: {
-      en: 'Kraft 9oz cups · 2-cup coffee holders',
-      ur: 'کرافٹ 9 اونس کپ · 2 کپ کافی ہولڈر',
-      hi: 'क्राफ्ट 9 औंस कप · 2-कप कॉफी होल्डर',
-      bn: 'ক্রাফট ৯ আউন্স কাপ · ২-কাপ কফি হোল্ডার',
-    },
-  },
-  cutlery_skewers: {
-    name: {
-      en: 'Cutlery & Toothpicks',
-      ur: 'چمچے اور ٹوتھ پکس',
-      hi: 'चम्मच और टूथपिक',
-      bn: 'চামচ ও টুথপিক',
-    },
-    hint: {
-      en: 'Black & silver spoons · Wooden spoons · Toothpicks',
-      ur: 'کالے اور سلور چمچے · لکڑی کے چمچے · ٹوتھ پکس',
-      hi: 'काले और सिल्वर चम्मच · लकड़ी के चम्मच · टूथपिक',
-      bn: 'কালো ও রুপালী চামচ · কাঠের চামচ · টুথপিক',
-    },
-  },
-  tissues_rolls: {
-    name: {
-      en: 'Tissues, Rolls & Towels',
-      ur: 'ٹشو، رولز اور تولیے',
-      hi: 'टिशू, रोल और तौलिए',
-      bn: 'টিস্যু, রোল ও তোয়ালে',
-    },
-    hint: {
-      en: 'Fine tissues · Maxi rolls · Interfold · Microfiber',
-      ur: 'فائن ٹشو · میکسی رول · انٹرفولڈ · مائیکرو فائبر',
-      hi: 'फाइन टिशू · मैक्सी रोल · इंटरफोल्ड · माइक्रोफाइबर',
-      bn: 'ফাইন টিস্যু · ম্যাক্সি রোল · ইন্টারফোল্ড · মাইক্রোফাইবার',
-    },
-  },
-  gloves_hygiene: {
-    name: {
-      en: 'Gloves & Hygiene Apparel',
-      ur: 'دستانے، ماسک اور ہیئر نیٹ',
-      hi: 'दस्ताने, मास्क और हेयर नेट',
-      bn: 'গ্লাভস, মাস্ক ও হেয়ার নেট',
-    },
-    hint: {
-      en: 'Nitrile, black & clear gloves · Masks · Hair nets',
-      ur: 'نائٹرائل، کالے اور شفاف دستانے · ماسک · ہیئر نیٹ',
-      hi: 'नाइट्राइल, काले व क्लियर दस्ताने · मास्क · हेयर नेट',
-      bn: 'নাইট্রাইল, কালো ও স্বচ্ছ গ্লাভস · মাস্ক · হেয়ার নেট',
-    },
-  },
-  cleaning_pos: {
-    name: {
-      en: 'Kitchen Cleaning & POS Rolls',
-      ur: 'کچن صفائی اور کیشیئر رول',
-      hi: 'किचन सफाई और पीओएस रोल',
-      bn: 'কিচেন ক্লিনিং ও পিওএস রোল',
-    },
-    hint: {
-      en: 'Fairy · Clorox · Dettol · Hand soap · Thermal rolls',
-      ur: 'فیری · کلوریکس · ڈیٹول · ہینڈ صابن · تھرمل رول',
-      hi: 'फेयरी · क्लोरॉक्स · डेटॉल · हैंड सोप · थर्मल रोल',
-      bn: 'ফেয়ারি · ক্লোরক্স · ডেটল · হ্যান্ড সোপ · থার্মাল রোল',
-    },
-  },
-};
-
 const ENGLISH_TOKEN_FALLBACK: Record<string, Record<Exclude<NonArabicLang, 'en'>, string>> = {
   onion: { ur: 'پیاز', hi: 'प्याज़', bn: 'পেঁয়াজ' },
   onions: { ur: 'پیاز', hi: 'प्याज़', bn: 'পেঁয়াজ' },
@@ -706,11 +532,6 @@ const ENGLISH_TOKEN_FALLBACK: Record<string, Record<Exclude<NonArabicLang, 'en'>
   green: { ur: 'ہرا', hi: 'हरा', bn: 'সবুজ' },
   white: { ur: 'سفید', hi: 'सफ़ेद', bn: 'সাদা' },
   yellow: { ur: 'پیلا', hi: 'पीला', bn: 'হলুদ' },
-  black: { ur: 'کالا', hi: 'काला', bn: 'কালো' },
-  blue: { ur: 'نیلا', hi: 'नीला', bn: 'নীল' },
-  gold: { ur: 'گولڈن', hi: 'गोल्डन', bn: 'সোনালী' },
-  silver: { ur: 'سلور', hi: 'सिल्वर', bn: 'রুপালী' },
-  clear: { ur: 'شفاف', hi: 'क्लियर', bn: 'স্বচ্ছ' },
   large: { ur: 'بڑا', hi: 'बड़ा', bn: 'বড়' },
   small: { ur: 'چھوٹا', hi: 'छोटा', bn: 'ছোট' },
   medium: { ur: 'درمیانہ', hi: 'मध्यम', bn: 'মাঝারি' },
@@ -721,21 +542,6 @@ const ENGLISH_TOKEN_FALLBACK: Record<string, Record<Exclude<NonArabicLang, 'en'>
   pack: { ur: 'پیک', hi: 'पैक', bn: 'প্যাক' },
   box: { ur: 'باکس', hi: 'बॉक्स', bn: 'বক্স' },
   tray: { ur: 'ٹرے', hi: 'ट्रे', bn: 'ট্রে' },
-  bag: { ur: 'بیگ', hi: 'बैग', bn: 'ব্যাগ' },
-  bags: { ur: 'بیگز', hi: 'बैग', bn: 'ব্যাগ' },
-  cup: { ur: 'کپ', hi: 'कप', bn: 'কাপ' },
-  cups: { ur: 'کپ', hi: 'कप', bn: 'কাপ' },
-  spoon: { ur: 'چمچہ', hi: 'चम्मच', bn: 'চামচ' },
-  spoons: { ur: 'چمچے', hi: 'चम्मच', bn: 'চামচ' },
-  gloves: { ur: 'دستانے', hi: 'दस्ताने', bn: 'গ্লাভস' },
-  foil: { ur: 'فوائل', hi: 'फॉइल', bn: 'ফয়েল' },
-  tissue: { ur: 'ٹشو', hi: 'टिशू', bn: 'টিস্যু' },
-  tissues: { ur: 'ٹشو', hi: 'टिशू', bn: 'টিস্যু' },
-  roll: { ur: 'رول', hi: 'रोल', bn: 'রোল' },
-  bottle: { ur: 'بوتل', hi: 'बोतल', bn: 'বোতল' },
-  gallon: { ur: 'گیلن', hi: 'गैलन', bn: 'গ্যালন' },
-  soap: { ur: 'صابن', hi: 'साबुन', bn: 'সাবান' },
-  bleach: { ur: 'بلیچ', hi: 'ब्लीच', bn: 'ব্লিচ' },
   kg: { ur: 'کلو', hi: 'किलो', bn: 'কেজি' },
 };
 
@@ -824,45 +630,16 @@ export function translateArabicCatalogText(
 }
 
 /**
- * Returns true if the product still uses the curated entry's default name (or raw CSV name),
- * so custom owner renames in Firestore are always respected.
- */
-function matchesCuratedName(
-  product: Partial<Pick<WholesaleProduct, 'id' | 'sku' | 'nameAr' | 'nameEn'>>,
-  entry: ReturnType<typeof findCuratedPlasticsEntry>
-): boolean {
-  if (!entry) return false;
-  const ar = (product.nameAr || '').trim().toLowerCase();
-  const en = (product.nameEn || '').trim().toLowerCase();
-  const curatedAr = entry.name.ar.trim().toLowerCase();
-  const curatedEn = entry.name.en.trim().toLowerCase();
-  const legacy = entry.legacyRawName.trim().toLowerCase();
-  return (
-    ar === curatedAr ||
-    ar === legacy ||
-    en === curatedEn ||
-    en === legacy
-  );
-}
-
-/**
  * Returns the localized display name for any wholesale product in all 5 shopper languages.
- * - Uses curated 5-language plastics translations when matched (while honoring custom owner edits).
  * - `ar`: returns `nameAr` (or `nameEn`).
  * - `en`: uses curated `nameEn` if it has no Arabic script; otherwise translates `nameAr`.
  * - `ur` / `hi` / `bn`: translates `nameAr` (or `nameEn` if `nameAr` is empty) so buyers
  *   never see raw Arabic when shopping in Urdu, Hindi, or Bengali.
  */
 export function getLocalizedProductName(
-  product: Pick<WholesaleProduct, 'nameAr' | 'nameEn'> &
-    Partial<Pick<WholesaleProduct, 'id' | 'sku'>>,
+  product: Pick<WholesaleProduct, 'nameAr' | 'nameEn'>,
   lang: ShopperLang
 ): string {
-  const curatedEntry = findCuratedPlasticsEntry(product);
-  if (curatedEntry && matchesCuratedName(product, curatedEntry)) {
-    return curatedEntry.name[lang];
-  }
-
   const nameAr = (product.nameAr || '').trim();
   const nameEn = (product.nameEn || '').trim();
 
@@ -888,22 +665,9 @@ export function getLocalizedProductName(
  * Returns the localized wholesale unit label (e.g., Carton / کارٹن / कार्टन / কার্টন).
  */
 export function getLocalizedUnitLabel(
-  product: Pick<WholesaleProduct, 'unit' | 'unitLabelAr' | 'unitLabelEn'> &
-    Partial<Pick<WholesaleProduct, 'id' | 'sku' | 'nameAr' | 'nameEn'>>,
+  product: Pick<WholesaleProduct, 'unit' | 'unitLabelAr' | 'unitLabelEn'>,
   lang: ShopperLang
 ): string {
-  const curatedUnit = getCuratedPlasticsTranslation(product, 'unitLabel', lang);
-  if (curatedUnit) {
-    const entry = findCuratedPlasticsEntry(product);
-    if (
-      entry &&
-      ((product.unitLabelAr || '').trim() === entry.unitLabel.ar ||
-        (product.unitLabelEn || '').trim() === entry.unitLabel.en)
-    ) {
-      return curatedUnit;
-    }
-  }
-
   if (lang === 'ar') {
     return product.unitLabelAr || UNIT_LABELS[product.unit]?.ar || product.unitLabelEn || '';
   }
@@ -931,22 +695,9 @@ export function getLocalizedUnitLabel(
  * Returns the localized pack specification (e.g. "Unit / Pack" instead of "حبة / عبوة").
  */
 export function getLocalizedPackSpec(
-  product: Pick<WholesaleProduct, 'packSpecsAr' | 'packSpecsEn'> &
-    Partial<Pick<WholesaleProduct, 'id' | 'sku' | 'nameAr' | 'nameEn'>>,
+  product: Pick<WholesaleProduct, 'packSpecsAr' | 'packSpecsEn'>,
   lang: ShopperLang
 ): string {
-  const curatedSpec = getCuratedPlasticsTranslation(product, 'packSpecs', lang);
-  if (curatedSpec) {
-    const entry = findCuratedPlasticsEntry(product);
-    if (
-      entry &&
-      ((product.packSpecsAr || '').trim() === entry.packSpecs.ar ||
-        (product.packSpecsEn || '').trim() === entry.packSpecs.en)
-    ) {
-      return curatedSpec;
-    }
-  }
-
   const specAr = (product.packSpecsAr || '').trim();
   const specEn = (product.packSpecsEn || '').trim();
 
@@ -1014,36 +765,13 @@ export function getLocalizedAisleMeta(
 }
 
 /**
- * Returns the localized Plastics Sub-Aisle name & subtitle hint for all 5 shopper languages.
- */
-export function getLocalizedPlasticsAisleMeta(
-  aisle: Pick<PlasticsAisleMeta, 'id' | 'ar' | 'en' | 'hintAr' | 'hintEn'>,
-  lang: ShopperLang
-): { name: string; hint: string } {
-  if (lang === 'ar') {
-    return { name: aisle.ar, hint: aisle.hintAr };
-  }
-  const translated = PLASTICS_AISLE_TRANSLATIONS[aisle.id];
-  if (translated) {
-    return {
-      name: translated.name[lang],
-      hint: translated.hint[lang],
-    };
-  }
-  return { name: aisle.en || aisle.ar, hint: aisle.hintEn || aisle.hintAr };
-}
-
-/**
  * Builds a combined lowercase search blob containing Arabic, English, Urdu, Hindi, and Bengali
- * product names (plus legacy POS raw names for plastics) so shoppers can search in any language.
+ * product names so shoppers can search in whichever language they speak.
  */
 export function getMultilingualSearchTerms(
-  product: Pick<WholesaleProduct, 'nameAr' | 'nameEn' | 'unit' | 'unitLabelAr' | 'unitLabelEn'> &
-    Partial<Pick<WholesaleProduct, 'id' | 'sku'>>
+  product: Pick<WholesaleProduct, 'nameAr' | 'nameEn' | 'unit' | 'unitLabelAr' | 'unitLabelEn'>
 ): string {
-  const curated = findCuratedPlasticsEntry(product);
   const parts = [
-    getLocalizedProductName(product, 'ar'),
     getLocalizedProductName(product, 'en'),
     getLocalizedProductName(product, 'ur'),
     getLocalizedProductName(product, 'hi'),
@@ -1052,7 +780,6 @@ export function getMultilingualSearchTerms(
     getLocalizedUnitLabel(product, 'ur'),
     getLocalizedUnitLabel(product, 'hi'),
     getLocalizedUnitLabel(product, 'bn'),
-    curated ? curated.legacyRawName : '',
   ].filter(Boolean);
-  return normalizeArabicText(parts.join(' '));
+  return parts.join(' ').toLowerCase();
 }

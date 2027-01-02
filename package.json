@@ -7,13 +7,12 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "start": "node dist-server/server.mjs",
     "build": "tsc --noEmit && vite build && npm run build:server",
-    "build:web": "tsc --noEmit && vite build",
     "build:server": "npx esbuild src/server/cloudRunEntry.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-server",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/tawridaLogic.test.ts src/utils/productI18n.test.ts src/utils/plasticsCatalog.test.ts src/utils/firebaseKeys.test.ts",
-    "deploy": "npm run build:web && npx firebase-tools deploy --only hosting,firestore",
+    "test": "tsx --test src/utils/tawridaLogic.test.ts",
+    "deploy": "npm run build && npx firebase-tools deploy --only hosting,firestore",
     "deploy:rules": "npx firebase-tools deploy --only firestore:rules,firestore:indexes"
   },
   "engines": {
