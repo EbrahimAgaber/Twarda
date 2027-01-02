@@ -1,4 +1,4 @@
-import {
+import type {
   B2BOrder,
   CartEntry,
   CreditAccount,
@@ -12,10 +12,28 @@ import {
   StoreConfig,
   WholesaleProduct,
 } from '../types/tawrida';
-import type { AdjustedOrderItemInput } from '../utils/tawridaLogic';
+import {
+  auth,
+  checkVipLinkInFirestore,
+  createOrderInFirestore,
+  fetchCustomerPortalFromFirestore,
+  fetchDriverAccessMetaFromFirestore,
+  fetchDriverStopsFromFirestore,
+  fetchKitchenListFromFirestore,
+  fetchLastOrderFromFirestore,
+  fetchOrderInvoiceFromFirestore,
+  fetchPublicStoreFromFirestore,
+  isVerifiedOwnerAdmin,
+  manageDriverAccessInFirestore,
+  submitDeliveryClaimInFirestore,
+  unlockDriverChannelInFirestore,
+  updateDriverStopInFirestore,
+  uploadBankReceiptInFirestore,
+} from './tawridaFirebase';
+import { DEFAULT_STORE_CONFIG } from '../data/tawridaDefaults';
 
 /**
- * In-memory admin Bearer session token (never persisted to localStorage/sessionStorage).
+ * In-memory admin session marker (real authorization is enforced by Firebase Auth + Firestore rules).
  */
 let adminBearerToken: string | null = null;
 
@@ -24,22 +42,14 @@ export function setAdminSessionToken(token: string | null): void {
 }
 
 export function getAdminSessionToken(): string | null {
+  if (isVerifiedOwnerAdmin(auth.currentUser)) {
+    return adminBearerToken || 'firebase-owner';
+  }
   return adminBearerToken;
 }
 
-function adminHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
-  if (adminBearerToken) {
-    headers['Authorization'] = `Bearer ${adminBearerToken}`;
-  }
-  return headers;
-}
-
 /**
- * In-memory driver Bearer session token (never persisted to localStorage/sessionStorage).
+ * In-memory driver channel key (derived via SHA-256 of URL token + PIN, never persisted).
  */
 let driverBearerToken: string | null = null;
 
@@ -51,49 +61,6 @@ export function getDriverSessionToken(): string | null {
   return driverBearerToken;
 }
 
-function driverHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
-  if (driverBearerToken) {
-    headers['Authorization'] = `Bearer ${driverBearerToken}`;
-  }
-  return headers;
-}
-
-async function parseJson<T>(res: Response): Promise<T> {
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  const isJson = contentType.includes('application/json');
-  const rawText = await res.text().catch(() => '');
-
-  let data: unknown = null;
-  if (rawText) {
-    try {
-      data = JSON.parse(rawText);
-    } catch {
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      throw new Error('استجابة غير صالحة من الخادم (Expected JSON response).');
-    }
-  }
-
-  if (!res.ok) {
-    const errMsg =
-      data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : `HTTP ${res.status}`;
-    throw new Error(errMsg);
-  }
-
-  if (!isJson && data === null) {
-    throw new Error('الخادم لم يُرجع بيانات JSON صالحة.');
-  }
-
-  return (data ?? {}) as T;
-}
-
 export interface BootstrapPayload {
   config: StoreConfig;
   products: WholesaleProduct[];
@@ -101,11 +68,12 @@ export interface BootstrapPayload {
 }
 
 export async function fetchStorefrontBootstrap(): Promise<BootstrapPayload> {
-  const res = await fetch('/api/tawrida/bootstrap', {
-    cache: 'no-store',
-    headers: { Accept: 'application/json' },
-  });
-  return parseJson<BootstrapPayload>(res);
+  const { config, products } = await fetchPublicStoreFromFirestore();
+  return {
+    config,
+    products,
+    lastSyncedAt: new Date().toISOString(),
+  };
 }
 
 export interface LastOrderLookupResponse {
@@ -122,25 +90,14 @@ export interface LastOrderLookupResponse {
 export async function fetchLastOrderByPhone(
   phone: string
 ): Promise<LastOrderLookupResponse> {
-  const res = await fetch(
-    `/api/tawrida/last-order?phone=${encodeURIComponent(phone)}`,
-    { headers: { Accept: 'application/json' } }
-  );
-  return parseJson<LastOrderLookupResponse>(res);
+  return fetchLastOrderFromFirestore(phone);
 }
 
 export async function fetchKitchenList(params: {
   phone?: string;
   vip?: string | null;
 }): Promise<KitchenListLookupResponse> {
-  const qs = new URLSearchParams();
-  if (params.phone?.trim()) qs.set('phone', params.phone.trim());
-  if (params.vip?.trim()) qs.set('vip', params.vip.trim());
-  const res = await fetch(`/api/tawrida/kitchen-list?${qs.toString()}`, {
-    cache: 'no-store',
-    headers: { Accept: 'application/json' },
-  });
-  return parseJson<KitchenListLookupResponse>(res);
+  return fetchKitchenListFromFirestore(params);
 }
 
 export interface CreditEligibilityResponse {
@@ -157,13 +114,7 @@ export interface CreditEligibilityResponse {
 export async function checkMonthlyTabEligibility(
   vipToken: string
 ): Promise<CreditEligibilityResponse> {
-  const token = vipToken.trim();
-  if (!token) return { approved: false };
-  const res = await fetch(
-    `/api/tawrida/credit-eligibility?vip=${encodeURIComponent(token)}`,
-    { headers: { Accept: 'application/json' } }
-  );
-  return parseJson<CreditEligibilityResponse>(res);
+  return checkVipLinkInFirestore(vipToken);
 }
 
 export interface SubmitOrderPayload {
@@ -186,32 +137,19 @@ export interface SubmitOrderResponse {
 export async function submitB2BOrder(
   payload: SubmitOrderPayload
 ): Promise<SubmitOrderResponse> {
-  const res = await fetch('/api/tawrida/orders', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return parseJson<SubmitOrderResponse>(res);
+  return createOrderInFirestore(payload);
 }
 
 export async function fetchOrderForInvoice(
   orderNumber: string
 ): Promise<{ success: boolean; order: B2BOrder }> {
-  const res = await fetch(
-    `/api/tawrida/invoice?order=${encodeURIComponent(orderNumber)}`,
-    { headers: { Accept: 'application/json' } }
-  );
-  return parseJson<{ success: boolean; order: B2BOrder }>(res);
+  return fetchOrderInvoiceFromFirestore(orderNumber);
 }
 
 export async function fetchCustomerPortal(
   phone: string
 ): Promise<CustomerPortalLookup> {
-  const res = await fetch(
-    `/api/tawrida/customer-portal?phone=${encodeURIComponent(phone)}`,
-    { headers: { Accept: 'application/json' } }
-  );
-  return parseJson<CustomerPortalLookup>(res);
+  return fetchCustomerPortalFromFirestore(phone);
 }
 
 export async function submitCustomerDeliveryClaim(payload: {
@@ -220,12 +158,7 @@ export async function submitCustomerDeliveryClaim(payload: {
   reason: DeliveryClaimReason;
   note: string;
 }): Promise<{ success: boolean; order: B2BOrder }> {
-  const res = await fetch('/api/tawrida/customer-claim', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return parseJson<{ success: boolean; order: B2BOrder }>(res);
+  return submitDeliveryClaimInFirestore(payload);
 }
 
 export async function uploadCustomerBankReceipt(payload: {
@@ -233,16 +166,11 @@ export async function uploadCustomerBankReceipt(payload: {
   contactPhone: string;
   imageDataUrl: string;
 }): Promise<{ success: boolean; order: B2BOrder }> {
-  const res = await fetch('/api/tawrida/customer-receipt', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return parseJson<{ success: boolean; order: B2BOrder }>(res);
+  return uploadBankReceiptInFirestore(payload);
 }
 
 // =========================================================================
-// STANDALONE DRIVER PORTAL API (In-memory driver Bearer token)
+// STANDALONE DRIVER PORTAL API (Serverless Firestore Channel)
 // =========================================================================
 
 export interface DriverPortalConfig {
@@ -259,12 +187,7 @@ export async function unlockDriverPortal(payload: {
   token: string;
   pin: string;
 }): Promise<{ success: boolean; token: string; config: DriverPortalConfig }> {
-  const res = await fetch('/api/tawrida/driver/unlock', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return parseJson(res);
+  return unlockDriverChannelInFirestore(payload);
 }
 
 export async function fetchDriverOrders(): Promise<{
@@ -272,22 +195,17 @@ export async function fetchDriverOrders(): Promise<{
   config: DriverPortalConfig;
   orders: B2BOrder[];
 }> {
-  const res = await fetch('/api/tawrida/driver/orders', {
-    cache: 'no-store',
-    headers: driverHeaders(),
-  });
-  return parseJson(res);
+  return fetchDriverStopsFromFirestore(driverBearerToken || '');
 }
 
 export async function uploadDriverProofImage(
   imageDataUrl: string
 ): Promise<{ success: boolean; url: string }> {
-  const res = await fetch('/api/tawrida/driver/upload-proof', {
-    method: 'POST',
-    headers: driverHeaders(),
-    body: JSON.stringify({ imageDataUrl }),
-  });
-  return parseJson(res);
+  const trimmed = (imageDataUrl || '').trim();
+  if (!trimmed.startsWith('data:image/') || trimmed.length > 300000) {
+    throw new Error('حجم صورة إثبات التوصيل كبير جداً أو غير صالح.');
+  }
+  return { success: true, url: trimmed };
 }
 
 export async function updateDriverOrder(
@@ -298,66 +216,12 @@ export async function updateDriverOrder(
     deliveryProofUrl?: string | null;
   }
 ): Promise<{ success: boolean; order: B2BOrder }> {
-  const res = await fetch(
-    `/api/tawrida/driver/orders/${encodeURIComponent(orderId)}`,
-    {
-      method: 'PATCH',
-      headers: driverHeaders(),
-      body: JSON.stringify(patch),
-    }
-  );
-  return parseJson(res);
+  return updateDriverStopInFirestore(driverBearerToken || '', orderId, patch);
 }
 
 // =========================================================================
-// ADMIN API (Protected by Bearer token)
+// ADMIN HELPERS (Direct Firebase Auth + Firestore)
 // =========================================================================
-
-export interface AdminAuthStatus {
-  hasEnvPasscode: boolean;
-  hasClaimedPasscode: boolean;
-  ownerEmail: string;
-}
-
-export async function fetchAdminAuthStatus(): Promise<AdminAuthStatus> {
-  const res = await fetch('/api/tawrida/admin/auth-status', {
-    headers: { Accept: 'application/json' },
-  });
-  return parseJson<AdminAuthStatus>(res);
-}
-
-export async function claimOwnerPasscode(
-  passcode: string
-): Promise<{ success: boolean; token: string }> {
-  const res = await fetch('/api/tawrida/admin/claim-passcode', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ passcode }),
-  });
-  return parseJson<{ success: boolean; token: string }>(res);
-}
-
-export async function loginAdminWithPasscode(
-  passcode: string
-): Promise<{ success: boolean; token: string }> {
-  const res = await fetch('/api/tawrida/admin/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ passcode }),
-  });
-  return parseJson<{ success: boolean; token: string }>(res);
-}
-
-export async function loginAdminWithFirebaseToken(
-  idToken: string
-): Promise<{ success: boolean; token: string }> {
-  const res = await fetch('/api/tawrida/admin/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ firebaseIdToken: idToken }),
-  });
-  return parseJson<{ success: boolean; token: string }>(res);
-}
 
 export interface AdminDashboardState {
   config: StoreConfig;
@@ -368,181 +232,26 @@ export interface AdminDashboardState {
   driverAccessStatus?: DriverAccessStatus;
 }
 
-export async function manageAdminDriverAccess(payload: {
-  action: 'setup' | 'rotate' | 'disable';
-  pin?: string;
-}): Promise<{ success: boolean; driverAccessStatus: DriverAccessStatus }> {
-  const res = await fetch('/api/tawrida/admin/driver-access', {
-    method: 'POST',
-    headers: adminHeaders(),
-    body: JSON.stringify(payload),
-  });
-  return parseJson(res);
-}
-
-export async function fetchAdminState(): Promise<AdminDashboardState> {
-  const res = await fetch('/api/tawrida/admin/state', {
-    cache: 'no-store',
-    headers: adminHeaders(),
-  });
-  return parseJson<AdminDashboardState>(res);
-}
-
-export async function saveAdminConfig(
-  config: StoreConfig
-): Promise<{ success: boolean; config: StoreConfig }> {
-  const res = await fetch('/api/tawrida/admin/config', {
-    method: 'PUT',
-    headers: adminHeaders(),
-    body: JSON.stringify(config),
-  });
-  return parseJson<{ success: boolean; config: StoreConfig }>(res);
-}
-
-export async function upsertAdminProduct(
-  product: WholesaleProduct
-): Promise<{ success: boolean; product: WholesaleProduct; products: WholesaleProduct[] }> {
-  const res = await fetch('/api/tawrida/admin/products', {
-    method: 'POST',
-    headers: adminHeaders(),
-    body: JSON.stringify(product),
-  });
-  return parseJson(res);
-}
-
-export async function bulkImportAdminProducts(
-  products: WholesaleProduct[],
-  mode: 'merge' | 'replace' = 'merge'
-): Promise<{
-  success: boolean;
-  mode?: 'merge' | 'replace';
-  importedCount: number;
-  removedCount?: number;
-  savedProducts?: WholesaleProduct[];
-  products: WholesaleProduct[];
+export async function fetchAdminDriverAccessStatus(): Promise<{
+  driverAccessStatus: DriverAccessStatus;
+  driverKey?: string;
 }> {
-  const res = await fetch('/api/tawrida/admin/products/bulk', {
-    method: 'POST',
-    headers: adminHeaders(),
-    body: JSON.stringify({ products, mode }),
-  });
-  return parseJson(res);
+  const meta = await fetchDriverAccessMetaFromFirestore();
+  return {
+    driverAccessStatus: meta.status,
+    driverKey: meta.driverKey,
+  };
 }
 
-export async function deleteAdminProduct(
-  productId: string
-): Promise<{ success: boolean; products: WholesaleProduct[] }> {
-  const res = await fetch(
-    `/api/tawrida/admin/products/${encodeURIComponent(productId)}`,
-    {
-      method: 'DELETE',
-      headers: adminHeaders(),
-    }
-  );
-  return parseJson(res);
-}
-
-export async function bulkDeleteAdminProducts(
-  productIds: string[]
-): Promise<{ success: boolean; deletedCount: number; products: WholesaleProduct[] }> {
-  const res = await fetch('/api/tawrida/admin/products/bulk-delete', {
-    method: 'POST',
-    headers: adminHeaders(),
-    body: JSON.stringify({ productIds }),
-  });
-  return parseJson(res);
-}
-
-export async function updateAdminOrder(
-  orderId: string,
-  patch: {
-    status?: B2BOrder['status'];
-    paymentStatus?: B2BOrder['paymentStatus'];
-    deliveryNote?: string;
-    deliveryProofUrl?: string | null;
-    resolveClaim?: { resolutionNote?: string };
-  }
-): Promise<{ success: boolean; order: B2BOrder }> {
-  const res = await fetch(
-    `/api/tawrida/admin/orders/${encodeURIComponent(orderId)}`,
-    {
-      method: 'PATCH',
-      headers: adminHeaders(),
-      body: JSON.stringify(patch),
-    }
-  );
-  return parseJson(res);
-}
-
-export async function adjustAdminOrderItems(
-  orderId: string,
+export async function manageAdminDriverAccess(
   payload: {
-    items: AdjustedOrderItemInput[];
-    adjustmentNote?: string;
-  }
-): Promise<{
-  success: boolean;
-  order: B2BOrder;
-  products: WholesaleProduct[];
-  creditAccounts: CreditAccount[];
-}> {
-  const res = await fetch(
-    `/api/tawrida/admin/orders/${encodeURIComponent(orderId)}/items`,
-    {
-      method: 'PATCH',
-      headers: adminHeaders(),
-      body: JSON.stringify(payload),
-    }
-  );
-  return parseJson(res);
+    action: 'setup' | 'rotate' | 'disable';
+    pin?: string;
+  },
+  config: StoreConfig = DEFAULT_STORE_CONFIG,
+  orders: B2BOrder[] = []
+): Promise<{ success: boolean; driverAccessStatus: DriverAccessStatus; driverKey?: string }> {
+  return manageDriverAccessInFirestore(payload, config, orders);
 }
 
-export async function upsertCreditAccount(account: {
-  id?: string;
-  restaurantName: string;
-  contactPhone: string;
-  creditLimit: number;
-  discountPercent?: number;
-  active: boolean;
-  notes?: string;
-  regenerateVipToken?: boolean;
-}): Promise<{ success: boolean; account: CreditAccount; creditAccounts: CreditAccount[] }> {
-  const res = await fetch('/api/tawrida/admin/credit-accounts', {
-    method: 'POST',
-    headers: adminHeaders(),
-    body: JSON.stringify(account),
-  });
-  return parseJson(res);
-}
-
-export async function recordCreditPayment(
-  accountId: string,
-  payload: { amount: number; note?: string }
-): Promise<{ success: boolean; account: CreditAccount; creditAccounts: CreditAccount[] }> {
-  const res = await fetch(
-    `/api/tawrida/admin/credit-accounts/${encodeURIComponent(accountId)}/payment`,
-    {
-      method: 'POST',
-      headers: adminHeaders(),
-      body: JSON.stringify(payload),
-    }
-  );
-  return parseJson(res);
-}
-
-export async function saveAdminKitchenList(payload: {
-  contactPhone: string;
-  restaurantName: string;
-  items: PantryListItem[];
-}): Promise<{
-  success: boolean;
-  kitchenList: RestaurantKitchenList;
-  kitchenLists: Record<string, RestaurantKitchenList>;
-}> {
-  const res = await fetch('/api/tawrida/admin/kitchen-list', {
-    method: 'PUT',
-    headers: adminHeaders(),
-    body: JSON.stringify(payload),
-  });
-  return parseJson(res);
-}
+export type { PantryListItem };

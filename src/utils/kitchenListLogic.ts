@@ -5,10 +5,13 @@ import {
   KitchenItemTier,
   KitchenSheetEntry,
   PantryListItem,
+  PLASTICS_AISLES,
+  PlasticsAisleId,
   PRODUCE_AISLES,
   ProduceAisleId,
   WholesaleProduct,
 } from '../types/tawrida';
+import { getPlasticsProductRank } from '../data/plasticsCatalog';
 import {
   buildSearchIndex,
   getEffectivePrice,
@@ -19,6 +22,7 @@ import {
 } from './tawridaLogic';
 
 const VALID_PRODUCE_AISLES = new Set<string>(PRODUCE_AISLES.map((a) => a.id));
+const VALID_PLASTICS_AISLES = new Set<string>(PLASTICS_AISLES.map((a) => a.id));
 
 const AISLE_ORDER: Record<ProduceAisleId, number> = {
   cooking_basics: 0,
@@ -27,6 +31,59 @@ const AISLE_ORDER: Record<ProduceAisleId, number> = {
   citrus_fruits: 3,
   other_produce: 4,
 };
+
+const PLASTICS_AISLE_ORDER: Record<PlasticsAisleId, number> = {
+  bags_liners: 0,
+  takeaway_boxes: 1,
+  plates_bowls: 2,
+  foil_containers: 3,
+  cups_holders: 4,
+  cutlery_skewers: 5,
+  tissues_rolls: 6,
+  gloves_hygiene: 7,
+  cleaning_pos: 8,
+};
+
+/**
+ * Classifies a Plastics & Disposables product into one of the 9 restaurant supply sub-aisles.
+ * Respects an explicit `subCategory` if it already matches a PlasticsAisleId.
+ */
+export function classifyPlasticsAisle(
+  product: Pick<WholesaleProduct, 'nameAr' | 'nameEn' | 'subCategory'>
+): PlasticsAisleId {
+  const explicit = (product.subCategory || '').trim().toLowerCase();
+  if (VALID_PLASTICS_AISLES.has(explicit)) {
+    return explicit as PlasticsAisleId;
+  }
+
+  const text = normalizeArabicText(`${product.nameAr || ''} ${product.nameEn || ''}`);
+
+  if (/(قفاز|glove|كمام|mask|رباط راس|غطاء راس|hair net|tagia)/.test(text)) {
+    return 'gloves_hygiene';
+  }
+  if (/(مناديل|منديل|فاين|رول ماكسي|انترفولد|تنشيف|قماش|ميكروفايبر|tissue|towel|microfiber|interfold|maxi roll)/.test(text)) {
+    return 'tissues_rolls';
+  }
+  if (/(قصدير|المنيوم|قدر مقلوبه|foil|aluminum|gedir)/.test(text)) {
+    return 'foil_containers';
+  }
+  if (/(ملاعق|ملعق|شوك|سكاكين|اعواد اسنان|spoon|fork|knife|toothpick|cutlery)/.test(text)) {
+    return 'cutlery_skewers';
+  }
+  if (/(كوب|اكواب|حامل اكواب|مصاص|شاليمو|cup|holder|straw)/.test(text)) {
+    return 'cups_holders';
+  }
+  if (/(كلوركس|فيري|ديتول|جنتو|صابون|مطهر|منظف|ملمع|سائل|اسفنج|ورق طابعه|كاشير|clorox|fairy|dettol|gento|soap|cleaner|thermal|receipt|bleach)/.test(text)) {
+    return 'cleaning_pos';
+  }
+  if (/(صحن|صحون|plate|bowl|sohan|مشاوي|برياني|مقسم)/.test(text)) {
+    return 'plates_bowls';
+  }
+  if (/(علب|علبه|بروست|ايدام|ثوم|شطه|box|sauce|brost|broast|alba)/.test(text)) {
+    return 'takeaway_boxes';
+  }
+  return 'bags_liners';
+}
 
 /**
  * Classifies a Fresh Produce product into a logical kitchen station sub-aisle.
@@ -188,6 +245,18 @@ export function sortCatalogProductsForKitchen<T extends WholesaleProduct>(produc
       const baseCmp = ka.baseName.localeCompare(kb.baseName, 'ar');
       if (baseCmp !== 0) return baseCmp;
       if (a.nameAr.length !== b.nameAr.length) return a.nameAr.length - b.nameAr.length;
+      return (a.price || 0) - (b.price || 0);
+    }
+
+    if (a.category === 'disposables' && b.category === 'disposables') {
+      const aisleA = PLASTICS_AISLE_ORDER[classifyPlasticsAisle(a)] ?? 99;
+      const aisleB = PLASTICS_AISLE_ORDER[classifyPlasticsAisle(b)] ?? 99;
+      if (aisleA !== aisleB) return aisleA - aisleB;
+      const rankA = getPlasticsProductRank(a);
+      const rankB = getPlasticsProductRank(b);
+      if (rankA !== rankB) return rankA - rankB;
+      const nameCmp = (a.nameAr || a.nameEn || '').localeCompare(b.nameAr || b.nameEn || '', 'ar');
+      if (nameCmp !== 0) return nameCmp;
       return (a.price || 0) - (b.price || 0);
     }
 

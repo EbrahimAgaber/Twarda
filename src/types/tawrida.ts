@@ -366,10 +366,10 @@ export const CATEGORY_META: Record<
   { ar: string; en: string; phaseAr: string; phaseEn: string }
 > = {
   disposables: {
-    ar: 'التغليف والمستهلكات',
-    en: 'Disposables & Packaging',
-    phaseAr: 'مستهلكات يومية',
-    phaseEn: 'Daily Essentials',
+    ar: 'البلاستيكات والتغليف',
+    en: 'Plastics & Disposables',
+    phaseAr: 'مستلزمات البلاستيك والمطاعم',
+    phaseEn: 'Restaurant Plastics & Supplies',
   },
   cleaning: {
     ar: 'المنظفات والتعقيم',
@@ -441,6 +441,91 @@ export const PRODUCE_AISLES: ProduceAisleMeta[] = [
     en: 'Other Vegetables',
     hintAr: 'كوسة · باذنجان · مشروم · بروكلي',
     hintEn: 'Zucchini · Eggplant · Mushroom · Broccoli',
+  },
+];
+
+export type PlasticsAisleId =
+  | 'bags_liners'
+  | 'takeaway_boxes'
+  | 'plates_bowls'
+  | 'foil_containers'
+  | 'cups_holders'
+  | 'cutlery_skewers'
+  | 'tissues_rolls'
+  | 'gloves_hygiene'
+  | 'cleaning_pos';
+
+export interface PlasticsAisleMeta {
+  id: PlasticsAisleId;
+  ar: string;
+  en: string;
+  hintAr: string;
+  hintEn: string;
+}
+
+export const PLASTICS_AISLES: PlasticsAisleMeta[] = [
+  {
+    id: 'bags_liners',
+    ar: 'أكياس سفري وورق ونفايات',
+    en: 'Bags & Trash Liners',
+    hintAr: 'أكياس ورقية · علاقي · لحوم وخضار · نفايات',
+    hintEn: 'Paper bags · Carry bags · Food bags · Trash liners',
+  },
+  {
+    id: 'takeaway_boxes',
+    ar: 'علب وجبات وبروست وصوص',
+    en: 'Takeaway Boxes & Sauce Cups',
+    hintAr: 'علب بروست · علب إيدام · علب ثوم وشطة',
+    hintEn: 'Broast boxes · Meal bowls · Garlic & chili cups',
+  },
+  {
+    id: 'plates_bowls',
+    ar: 'صحون سفري ومشاوي وبرياني',
+    en: 'Plates & Bowls',
+    hintAr: 'صحون مشاوي · صحون برياني · مقسمة · ذهبية',
+    hintEn: 'Grill plates · Biryani plates · Compartment · Gold',
+  },
+  {
+    id: 'foil_containers',
+    ar: 'قصدير وصحون وأوعية ألمنيوم',
+    en: 'Aluminum Foil & Containers',
+    hintAr: 'رول قصدير · أوعية ألمنيوم · قدر مقلوبة · صحون R3',
+    hintEn: 'Foil rolls · Foil containers · Maqluba pots · Trays',
+  },
+  {
+    id: 'cups_holders',
+    ar: 'أكواب وحوامل ومصاصات',
+    en: 'Cups, Lids & Holders',
+    hintAr: 'أكواب كرافت 9 أونص · حوامل أكواب قهوة',
+    hintEn: 'Kraft 9oz cups · 2-cup coffee holders',
+  },
+  {
+    id: 'cutlery_skewers',
+    ar: 'ملاعق وشوك وأعواد',
+    en: 'Cutlery & Toothpicks',
+    hintAr: 'ملاعق سوداء وفضية · ملاعق خشب · أعواد أسنان',
+    hintEn: 'Black & silver spoons · Wooden spoons · Toothpicks',
+  },
+  {
+    id: 'tissues_rolls',
+    ar: 'مناديل ورول ومناشف',
+    en: 'Tissues, Rolls & Towels',
+    hintAr: 'مناديل فاين · رولات ماكسي · انترفولد · ميكروفايبر',
+    hintEn: 'Fine tissues · Maxi rolls · Interfold · Microfiber',
+  },
+  {
+    id: 'gloves_hygiene',
+    ar: 'قفازات وكمامات وغطاء رأس',
+    en: 'Gloves & Hygiene Apparel',
+    hintAr: 'قفازات نيتريل وسوداء وشفافة · كمامات · شبك شعر',
+    hintEn: 'Nitrile, black & clear gloves · Masks · Hair nets',
+  },
+  {
+    id: 'cleaning_pos',
+    ar: 'منظفات ومطهرات وورق كاشير',
+    en: 'Kitchen Cleaning & POS Rolls',
+    hintAr: 'فيري · كلوركس · ديتول · صابون يد · ورق طابعة',
+    hintEn: 'Fairy · Clorox · Dettol · Hand soap · Thermal rolls',
   },
 ];
 

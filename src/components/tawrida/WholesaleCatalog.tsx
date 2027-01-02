@@ -23,10 +23,19 @@ import {
   Phone,
   MessageCircle,
   CheckCircle2,
+  ShoppingBag,
+  Box,
+  Layers,
+  Coffee,
+  Utensils,
+  ScrollText,
+  ShieldCheck,
 } from 'lucide-react';
 import {
+  PLASTICS_AISLES,
   PRODUCE_AISLES,
   type Lang,
+  type PlasticsAisleId,
   type ProduceAisleId,
   type ProductCategory,
   type StoreConfig,
@@ -40,6 +49,7 @@ import {
   paginateItems,
 } from '../../utils/tawridaLogic';
 import {
+  classifyPlasticsAisle,
   classifyProduceAisle,
   sortCatalogProductsForKitchen,
 } from '../../utils/kitchenListLogic';
@@ -51,6 +61,7 @@ import { getShopperCopy, type ShopperLang } from '../../utils/shopperI18n';
 import {
   getLocalizedAisleMeta,
   getLocalizedCategoryLabel,
+  getLocalizedPlasticsAisleMeta,
   getMultilingualSearchTerms,
 } from '../../utils/productI18n';
 import { WholesaleProductCard } from './WholesaleProductCard';
@@ -111,6 +122,33 @@ function getAisleIcon(aisleId: ProduceAisleId): React.ComponentType<{ className?
   }
 }
 
+function getPlasticsAisleIcon(
+  aisleId: PlasticsAisleId
+): React.ComponentType<{ className?: string }> {
+  switch (aisleId) {
+    case 'bags_liners':
+      return ShoppingBag;
+    case 'takeaway_boxes':
+      return Box;
+    case 'plates_bowls':
+      return Layers;
+    case 'foil_containers':
+      return Flame;
+    case 'cups_holders':
+      return Coffee;
+    case 'cutlery_skewers':
+      return Utensils;
+    case 'tissues_rolls':
+      return ScrollText;
+    case 'gloves_hygiene':
+      return ShieldCheck;
+    case 'cleaning_pos':
+      return Sparkles;
+    default:
+      return Package;
+  }
+}
+
 interface WholesaleCatalogProps {
   products: WholesaleProduct[];
   isLoading?: boolean;
@@ -153,6 +191,7 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
     return 'all';
   });
   const [selectedAisle, setSelectedAisle] = useState<ProduceAisleId | 'all'>('all');
+  const [selectedPlasticsAisle, setSelectedPlasticsAisle] = useState<PlasticsAisleId | 'all'>('all');
   const [userViewMode, setUserViewMode] = useState<CatalogViewMode>(() => readInitialViewMode());
   const [currentPage, setCurrentPage] = useState(1);
 
@@ -261,6 +300,12 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
       visibleCategoryIds.length === 1 &&
       visibleCategoryIds[0] === 'produce');
 
+  const isViewingPlastics =
+    selectedCategory === 'disposables' ||
+    (selectedCategory === 'all' &&
+      visibleCategoryIds.length === 1 &&
+      visibleCategoryIds[0] === 'disposables');
+
   const effectiveViewMode: 'easy' | 'sheet' | 'cards' =
     userViewMode === 'auto' ? (isViewingProduce ? 'sheet' : 'cards') : userViewMode;
 
@@ -286,19 +331,64 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
     [produceAisleCounts]
   );
 
+  // Plastics & Disposables sub-aisle counts
+  const plasticsAisleCounts = useMemo(() => {
+    const counts: Record<PlasticsAisleId, number> = {
+      bags_liners: 0,
+      takeaway_boxes: 0,
+      plates_bowls: 0,
+      foil_containers: 0,
+      cups_holders: 0,
+      cutlery_skewers: 0,
+      tissues_rolls: 0,
+      gloves_hygiene: 0,
+      cleaning_pos: 0,
+    };
+    for (const p of sortedProducts) {
+      if (!p.active || p.category !== 'disposables') continue;
+      const aisle = classifyPlasticsAisle(p);
+      counts[aisle] += 1;
+    }
+    return counts;
+  }, [sortedProducts]);
+
+  const visiblePlasticsAisles = useMemo(
+    () => PLASTICS_AISLES.filter((a) => plasticsAisleCounts[a.id] > 0),
+    [plasticsAisleCounts]
+  );
+
   useEffect(() => {
     if (!isViewingProduce && selectedAisle !== 'all') {
       setSelectedAisle('all');
     }
   }, [isViewingProduce, selectedAisle]);
 
+  useEffect(() => {
+    if (!isViewingPlastics && selectedPlasticsAisle !== 'all') {
+      setSelectedPlasticsAisle('all');
+    }
+  }, [isViewingPlastics, selectedPlasticsAisle]);
+
   const filteredProducts = useMemo(() => {
     const base = filterIndexedProducts(indexedProducts, deferredQuery, selectedCategory);
     if (isViewingProduce && selectedAisle !== 'all') {
       return base.filter((p) => p.category === 'produce' && classifyProduceAisle(p) === selectedAisle);
     }
+    if (isViewingPlastics && selectedPlasticsAisle !== 'all') {
+      return base.filter(
+        (p) => p.category === 'disposables' && classifyPlasticsAisle(p) === selectedPlasticsAisle
+      );
+    }
     return base;
-  }, [indexedProducts, deferredQuery, selectedCategory, isViewingProduce, selectedAisle]);
+  }, [
+    indexedProducts,
+    deferredQuery,
+    selectedCategory,
+    isViewingProduce,
+    selectedAisle,
+    isViewingPlastics,
+    selectedPlasticsAisle,
+  ]);
 
   const produceAisleGroups = useMemo(() => {
     if (!isViewingProduce || selectedAisle !== 'all' || deferredQuery.trim() !== '') return [];
@@ -322,8 +412,37 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
     deferredQuery.trim() === '' &&
     produceAisleGroups.length > 1;
 
+  const plasticsAisleGroups = useMemo(() => {
+    if (!isViewingPlastics || selectedPlasticsAisle !== 'all' || deferredQuery.trim() !== '') {
+      return [];
+    }
+    const byAisle = new Map<PlasticsAisleId, typeof filteredProducts>();
+    for (const item of filteredProducts) {
+      if (item.category !== 'disposables') continue;
+      const aisle = classifyPlasticsAisle(item);
+      const list = byAisle.get(aisle) || [];
+      list.push(item);
+      byAisle.set(aisle, list);
+    }
+    return PLASTICS_AISLES.filter((a) => (byAisle.get(a.id)?.length || 0) > 0).map((aisle) => ({
+      aisle,
+      items: byAisle.get(aisle.id) || [],
+    }));
+  }, [isViewingPlastics, selectedPlasticsAisle, deferredQuery, filteredProducts]);
+
+  const showGroupedByPlasticsAisle =
+    isViewingPlastics &&
+    selectedPlasticsAisle === 'all' &&
+    deferredQuery.trim() === '' &&
+    plasticsAisleGroups.length > 1;
+
   const categoryGroups = useMemo(() => {
-    if (selectedCategory !== 'all' || deferredQuery.trim() !== '' || showGroupedByProduceAisle) {
+    if (
+      selectedCategory !== 'all' ||
+      deferredQuery.trim() !== '' ||
+      showGroupedByProduceAisle ||
+      showGroupedByPlasticsAisle
+    ) {
       return [];
     }
     const byCat = new Map<string, typeof filteredProducts>();
@@ -346,6 +465,7 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
     selectedCategory,
     deferredQuery,
     showGroupedByProduceAisle,
+    showGroupedByPlasticsAisle,
     categories,
     config,
     activeLang,
@@ -355,6 +475,7 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
     selectedCategory === 'all' &&
     deferredQuery.trim() === '' &&
     !showGroupedByProduceAisle &&
+    !showGroupedByPlasticsAisle &&
     categoryGroups.length > 1;
 
   const GROUP_PREVIEW_LIMIT = effectiveViewMode === 'sheet' ? 16 : 12;
@@ -362,7 +483,7 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [deferredQuery, selectedCategory, selectedAisle]);
+  }, [deferredQuery, selectedCategory, selectedAisle, selectedPlasticsAisle]);
 
   const paginated = useMemo(
     () => paginateItems(filteredProducts, currentPage, CATALOG_PAGE_SIZE),
@@ -580,6 +701,7 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
                 onClick={() => {
                   setSelectedCategory(cat);
                   setSelectedAisle('all');
+                  setSelectedPlasticsAisle('all');
                 }}
                 className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold whitespace-nowrap transition-colors cursor-pointer min-h-[48px] border shrink-0 ${
                   active
@@ -657,6 +779,55 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
             })}
           </div>
         )}
+        {/* Smart Sub-Aisles for Plastics & Disposables with Visual Icons */}
+        {isViewingPlastics && visiblePlasticsAisles.length > 1 && (
+          <div
+            className="pt-2 border-t border-slate-100 flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5"
+            data-testid="plastics-aisle-tabs"
+          >
+            <button
+              type="button"
+              onClick={() => setSelectedPlasticsAisle('all')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition-colors cursor-pointer min-h-[40px] border shrink-0 ${
+                selectedPlasticsAisle === 'all'
+                  ? 'bg-[#0F2942] text-white border-[#0F2942]'
+                  : 'bg-amber-50/70 text-[#0F2942] border-amber-200 hover:bg-amber-50'
+              }`}
+              data-testid="plastics-aisle-all"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>{copy.allStations}</span>
+            </button>
+            {visiblePlasticsAisles.map((aisle) => {
+              const active = selectedPlasticsAisle === aisle.id;
+              const AisleIcon = getPlasticsAisleIcon(aisle.id);
+              const localizedAisle = getLocalizedPlasticsAisleMeta(aisle, activeLang);
+              return (
+                <button
+                  key={aisle.id}
+                  type="button"
+                  onClick={() => setSelectedPlasticsAisle(aisle.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer min-h-[40px] border shrink-0 ${
+                    active
+                      ? 'bg-[#0F2942] text-white border-[#0F2942]'
+                      : 'bg-white text-slate-700 border-slate-200 hover:border-amber-300 hover:text-[#0F2942]'
+                  }`}
+                  data-testid={`plastics-aisle-${aisle.id}`}
+                >
+                  <AisleIcon className={`w-4 h-4 ${active ? 'text-[#34D399]' : 'text-amber-700'}`} />
+                  <span>{localizedAisle.name}</span>
+                  <span
+                    className={`text-[11px] tabular-nums ${
+                      active ? 'text-white/90' : 'text-slate-400'
+                    }`}
+                  >
+                    ({plasticsAisleCounts[aisle.id]})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Results Count Header */}
@@ -670,21 +841,26 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
             ? copy.catalogEmptyCount
             : showGroupedByProduceAisle
               ? copy.stationsAndItems(produceAisleGroups.length, filteredProducts.length)
-              : showGroupedByCategory
-                ? copy.categoriesAndItems(categoryGroups.length, filteredProducts.length)
-                : paginated.totalItems === 0
-                  ? copy.noMatchingWholesale
-                  : copy.showingRange(
-                      paginated.startIndex + 1,
-                      paginated.endIndex,
-                      paginated.totalItems
-                    )}
+              : showGroupedByPlasticsAisle
+                ? copy.stationsAndItems(plasticsAisleGroups.length, filteredProducts.length)
+                : showGroupedByCategory
+                  ? copy.categoriesAndItems(categoryGroups.length, filteredProducts.length)
+                  : paginated.totalItems === 0
+                    ? copy.noMatchingWholesale
+                    : copy.showingRange(
+                        paginated.startIndex + 1,
+                        paginated.endIndex,
+                        paginated.totalItems
+                      )}
         </p>
-        {!showGroupedByCategory && !showGroupedByProduceAisle && paginated.totalPages > 1 && (
-          <span className="text-xs font-bold text-[#0F2942] tabular-nums">
-            {copy.pageOf(paginated.currentPage, paginated.totalPages)}
-          </span>
-        )}
+        {!showGroupedByCategory &&
+          !showGroupedByProduceAisle &&
+          !showGroupedByPlasticsAisle &&
+          paginated.totalPages > 1 && (
+            <span className="text-xs font-bold text-[#0F2942] tabular-nums">
+              {copy.pageOf(paginated.currentPage, paginated.totalPages)}
+            </span>
+          )}
       </div>
 
       {/* Mode-Specific Simple Visual Tip */}
@@ -859,6 +1035,84 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
             );
           })}
         </div>
+      ) : showGroupedByPlasticsAisle ? (
+        <div className="space-y-6" data-testid="catalog-plastics-aisle-sections">
+          {plasticsAisleGroups.map(({ aisle, items }) => {
+            const visibleItems = items.slice(0, AISLE_PREVIEW_LIMIT);
+            const hasMore = items.length > AISLE_PREVIEW_LIMIT;
+            const AisleIcon = getPlasticsAisleIcon(aisle.id);
+            const localizedAisle = getLocalizedPlasticsAisleMeta(aisle, activeLang);
+            return (
+              <div
+                key={aisle.id}
+                className="space-y-2.5"
+                data-testid={`plastics-section-${aisle.id}`}
+              >
+                <div className="flex items-center justify-between gap-2 px-1 pb-1.5 border-b border-slate-200">
+                  <div className="min-w-0 flex items-center gap-2.5">
+                    <span className="w-8 h-8 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                      <AisleIcon className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-sm sm:text-base font-extrabold text-[#0F2942] truncate">
+                          {localizedAisle.name}
+                        </h2>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-xs font-extrabold tabular-nums shrink-0">
+                          {items.length}
+                        </span>
+                      </div>
+                      {effectiveViewMode !== 'easy' && (
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {localizedAisle.hint}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  {hasMore && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPlasticsAisle(aisle.id);
+                        window.scrollTo({ top: 140, behavior: 'smooth' });
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-extrabold text-[#059669] hover:text-[#047857] cursor-pointer shrink-0 min-h-[36px]"
+                    >
+                      <span>{copy.allCount(items.length)}</span>
+                      {isRtl ? (
+                        <ChevronLeft className="w-4 h-4" />
+                      ) : (
+                        <ChevronRight className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {renderProductCollection(visibleItems, effectiveViewMode, localizedAisle.name)}
+
+                {hasMore && (
+                  <div className="pt-1 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPlasticsAisle(aisle.id);
+                        window.scrollTo({ top: 140, behavior: 'smooth' });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-white border border-slate-300 hover:border-[#059669] hover:text-[#059669] text-xs sm:text-sm font-bold text-[#0F2942] transition-colors cursor-pointer min-h-[44px]"
+                    >
+                      <span>{copy.browseAllLabel(localizedAisle.name, items.length)}</span>
+                      {isRtl ? (
+                        <ChevronLeft className="w-4 h-4" />
+                      ) : (
+                        <ChevronRight className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       ) : showGroupedByCategory ? (
         <div className="space-y-6" data-testid="catalog-grouped-sections">
           {categoryGroups.map((group) => {
@@ -951,6 +1205,7 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
                 setSearchQuery('');
                 setSelectedCategory('all');
                 setSelectedAisle('all');
+                setSelectedPlasticsAisle('all');
               }}
               className="px-5 py-3 rounded-xl bg-[#0F2942] text-white text-sm font-bold cursor-pointer min-h-[48px]"
             >
@@ -987,7 +1242,10 @@ export const WholesaleCatalog: React.FC<WholesaleCatalogProps> = ({
       )}
 
       {/* Explicit Pagination Controls */}
-      {!showGroupedByCategory && !showGroupedByProduceAisle && paginated.totalPages > 1 && (
+      {!showGroupedByCategory &&
+        !showGroupedByProduceAisle &&
+        !showGroupedByPlasticsAisle &&
+        paginated.totalPages > 1 && (
         <nav
           className="flex items-center justify-center gap-2 pt-3"
           aria-label={lang === 'ar' ? 'التنقل بين صفحات الكتالوج' : 'Catalog pagination'}
